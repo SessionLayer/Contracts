@@ -2274,9 +2274,12 @@ paths:
       description: |
         Updates a CA configuration's backend/keyReference/algorithm (the `name` and
         `caKind` are immutable; `rotationState` is managed by the rotation state
-        machine, not editable here - use rotate). An algorithm/backend mismatch is
-        a `422`; a stale `version` is a `409`. Platform-RBAC gated (`ca:manage`) +
-        audited.
+        machine, not editable here - use rotate). Those fields describe the CA's
+        key, so they can be edited only on an `expired` CA: on an `incoming`,
+        `active` or `outgoing` CA, whose key is in the trusted set, an update is a
+        `409`, and rotation is the only way the key changes. An algorithm/backend
+        mismatch is a `422`; a stale `version` is a `409`. Platform-RBAC gated
+        (`ca:manage`) + audited.
       tags:
         - cas
       requestBody:
@@ -2308,9 +2311,20 @@ paths:
       operationId: deleteCa
       summary: Delete a CA configuration (admin).
       description: |
-        Deletes a CA configuration (idempotent). Deleting the sole `active` CA of a
-        kind is rejected (`409`) - a kind must always retain a signer. Platform-RBAC
-        gated (`ca:manage`) + audited.
+        Deletes a CA configuration (idempotent). What a delete may remove depends
+        on the CA's rotation state:
+        - `incoming`: abandons the rotation. The key leaves the trusted set and
+          the public-key export. Needs `ca:rotate`, the permission that began the
+          rotation, rather than `ca:manage`.
+        - `active`: refused (`409`). A kind must always retain a signer.
+        - `outgoing`: refused (`409`), naming `drainCa`. Its key still verifies
+          the certificates it signed, so it leaves the trusted set only through
+          `POST /v1/cas/{caId}/drain`, which waits until those certificates have
+          expired. `force` drains at once, for a key believed compromised.
+        - `expired`: deleted.
+
+        Platform-RBAC gated (`ca:manage`, or `ca:rotate` for an `incoming` CA) +
+        audited (`ca.delete`).
       tags:
         - cas
       responses:
@@ -2437,8 +2451,8 @@ paths:
         - user-facing CA: no wait, because its certificates are issued outside the
           Control Plane and their lifetimes are unknown to it.
 
-        Earlier, a drain is a `409` naming when it is allowed. Set `force` to drain
-        at once. This is the emergency path for a key believed compromised: lock
+        Earlier, a drain is a `409` naming when it is allowed, in `detail` and in
+        the problem's `drainableAt` member. Set `force` to drain at once. This is the emergency path for a key believed compromised: lock
         the affected identities first.
 
         `caId` must be an `outgoing` CA; any other state is a `409`. Platform-RBAC
@@ -4682,6 +4696,13 @@ components:
           type: string
           format: uri-reference
           description: A URI reference identifying the specific occurrence.
+        drainableAt:
+          type: string
+          format: date-time
+          description: |
+            Only on the `409` from `POST /v1/cas/{caId}/drain` that refuses an
+            early drain: when the drain becomes allowed. The same time is in
+            `detail`, for people.
       additionalProperties: true
     HealthStatus:
       type: object
