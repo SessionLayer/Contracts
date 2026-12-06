@@ -104,6 +104,10 @@ on `AuthorizeRequest.identity_groups` (ignored), `ResolvedIdentity.groups` (not
 set) and `DecisionContext.identity_groups` (the Control Plane's last-known
 groups) now say what the Control Plane does with them; no field, number or type
 changed. All of this is additive, so it needs no `BREAKING-CHANGES.md` row.
+The `groups.snapshot.capture` row also covers a sign-in whose groups could not
+be captured (outcome `failure` or `denied`, which invalidates the identity's
+snapshot), and the `authz.decision` and `breakglass.activation` rows list their
+group-membership detail keys.
 
 **Pins can be revoked by identity.** `DELETE /v1/pins?identity=` revokes every
 live pin of one identity and answers with how many (`PinRevocation`):
