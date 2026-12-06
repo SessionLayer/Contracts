@@ -3,13 +3,13 @@
 **Status:** normative contract for the 1.0 recording format. It has two parts, and
 Section 14 says how each may change:
 
-- The **container profile** (Sections 3 to 8, the structure checks of Section 10,
-  and Section 11) defines the bytes. Once a released Gateway writes SLREC2, it is
-  frozen.
-- The **anchor profile** `slrec2-anchor/1` (Sections 10.1, 10.2 authenticity,
-  10.3 steps 0 and 6, 10.5 to 10.8, and 13) says how a reader decides whether an
-  object is authentic, and what it tells a person. It can be extended
-  additively.
+- The **container profile** defines the bytes: Sections 3 to 8, the structure
+  checks of Section 10, and Section 11.1. Once a released Gateway writes SLREC2,
+  it is frozen.
+- The **anchor profile** `slrec2-anchor/1` says how a reader decides whether an
+  object is authentic, and what it tells a person: Sections 10.1, 10.2
+  (authenticity), 10.3 steps 0 and 6, 10.5 to 10.8, 11.2 and 13. It can be
+  extended additively.
 
 **Parties.**
 
@@ -134,6 +134,8 @@ may define other values for them (Section 5.3).
 | `TAG_LEN` | 16 | AES-GCM tag |
 | `FRAME_PT_MAX_MIN` | 4 096 | Smallest legal `frame_pt_max` |
 | `FRAME_PT_MAX_MAX` | 1 048 576 (2^20) | Largest legal `frame_pt_max` |
+| `MIN_AVG` | 4 096 | Divisor of the frame-count bound (Section 7.2) |
+| `FLUSH_ALLOWANCE` | 65 536 | Additive term of the frame-count bound (Section 7.2) |
 | `TRAILER_LEN` | 49 | Plaintext of the FINAL frame |
 | `FINAL_CT_LEN` | 65 | `TRAILER_LEN + TAG_LEN` |
 | `FINAL_FRAME_LEN` | 70 | `FRAME_HEADER_LEN + FINAL_CT_LEN` |
@@ -142,16 +144,19 @@ may define other values for them (Section 5.3).
 
 Derived bounds:
 
-- Every DATA frame except the last carries exactly `frame_pt_max` bytes
-  (Section 7.2). A DATA frame occupies 22 to 1 048 597 bytes in the object.
-- An object holds fewer than 2^26 frames, because `MAX_OBJECT_LEN / 4 117 <
-  2^26`. A reader's work per object byte is therefore bounded: at most 21 bytes of
-  framing for every 4 096 bytes of payload.
+- A DATA frame occupies 22 to 1 048 597 bytes in the object.
+- The number of DATA frames never exceeds `ceil(|P| / MIN_AVG) +
+  FLUSH_ALLOWANCE` (Section 7.2). An object therefore holds fewer than 2^27
+  frames.
+- A reader's work is bounded: it runs at most one AEAD operation per 4 096
+  bytes of payload, plus at most 65 536 more per object, whatever the object's
+  size.
 - The total payload length is below 2^38 bytes.
 
-`MAX_OBJECT_LEN` and `FRAME_PT_MAX_MIN` are format limits. They are set by the
-AES-GCM usage bound in Section 7.7 and by reader cost, not by any deployment.
-Writers SHOULD use a much smaller per-object budget (Section 9.8).
+`MAX_OBJECT_LEN`, `FRAME_PT_MAX_MIN`, `MIN_AVG` and `FLUSH_ALLOWANCE` are format
+limits. They are set by the AES-GCM usage bound in Section 7.7 and by reader cost,
+not by any deployment. Writers SHOULD use a much smaller per-object budget
+(Section 9.8).
 
 ---
 
@@ -270,7 +275,7 @@ block, and readers MUST determine the key block's layout from `alg` alone.
   MUST reject any non-zero value as `unsupported_flags`. The HPKE `info` commits
   to this byte (Section 6.3), so a flag defined by a future revision cannot be
   stripped without detection.
-- **`frame_pt_max`.** The plaintext size of every DATA frame except the last.
+- **`frame_pt_max`.** The largest plaintext a DATA frame of this object may carry.
   - A writer MUST write a value in `[4 096, 1 048 576]`.
   - A reader MUST reject a value outside that range as `malformed_header`.
   - The reader uses the value to bound `ct_len` before it allocates (Section 10.3).
@@ -343,17 +348,31 @@ ikm_e      = okm[32..64)
 
 - **`recording_id`.** The recording identifier string returned by
   `BeginRecording`, as UTF-8 bytes.
-- **`counter`.** A `u64` that the writer increments for every object it writes,
-  and never repeats while `hedge_secret` is unchanged. `tag2` is therefore unique
-  for every use, as [RFC8937] Section 4 requires.
+- **`counter`.** A `u64` that the writer increments for every object it writes.
+  It may restart at zero when the process restarts. The recording ID is unique per
+  object, so `tag2` stays unique for every use either way, as [RFC8937] Section 4
+  requires.
 - **`hedge_secret`.** 32 bytes that the writer holds for the life of its process.
-  It MUST NOT be logged, exported or used for anything else.
-  - It SHOULD be `H(Sig(sk, tag1))` per [RFC8937] Section 3, computed with a
-    deterministic signature by a long-term private key the writer holds. If it is
-    instead drawn from the CSPRNG at start-up, the hedge still prevents two
-    objects from sharing a data key or ephemeral key when the CSPRNG repeats
-    itself, but it no longer protects against a CSPRNG that is predictable from
-    start-up.
+  It MUST NOT be logged, exported or used for anything else. It SHOULD be computed
+  per [RFC8937] Section 3:
+
+  ```
+  tag1         = "SessionLayer/recording/SLREC2/hedge-tag1"
+                 || u16(|gateway_id|) || gateway_id
+  hedge_secret = SHA-256(Sig(sk_hedge, tag1))
+  ```
+
+  - `gateway_id` is the Gateway's enrolled identity, as UTF-8 bytes. It binds
+    `tag1` to the device and to this protocol, as [RFC8937] Section 4 recommends.
+  - `Sig` MUST be deterministic, either RFC 6979 ECDSA or Ed25519, as [RFC8937]
+    Section 3 requires.
+  - `sk_hedge` MUST be a key that never signs a message an attacker can choose.
+    It SHOULD be a key generated for this purpose alone ([RFC8937] Section 6), and
+    kept with the Gateway's other long-term credentials.
+  - If `hedge_secret` is instead drawn from the CSPRNG at start-up, the hedge
+    still keeps two objects from sharing a data key or ephemeral key when the
+    CSPRNG repeats itself. It no longer protects against a CSPRNG that is
+    predictable from start-up.
 - **RNG failure.** If the CSPRNG reports an error, the writer MUST refuse to record
   before it writes a header, and MUST NOT fall back to any other source.
 
@@ -464,16 +483,41 @@ counting.
 
 | `type` | Name | Plaintext | `ct_len` |
 |---|---|---|---|
-| `0x00` | DATA | the next bytes of the payload: exactly `frame_pt_max` bytes, except in the last DATA frame, which carries 1 to `frame_pt_max` | `17 ≤ ct_len ≤ frame_pt_max + 16` |
+| `0x00` | DATA | the next 1 to `frame_pt_max` bytes of the payload | `17 ≤ ct_len ≤ frame_pt_max + 16` |
 | `0x01` | FINAL | the 49-byte trailer (Section 7.5) | exactly 65 |
 | other | - | - | invalid: `malformed_frame` |
 
-- **Full frames.** A writer MUST NOT emit a DATA frame shorter than
-  `frame_pt_max` unless it is the last DATA frame of the object. A reader MUST
-  reject a DATA frame that follows a shorter DATA frame as `malformed_frame`, at
-  the index of the frame that follows. This rule, together with
-  `FRAME_PT_MAX_MIN`, bounds the work a reader does per byte. A crafted object
-  cannot make a reader run one AEAD call per payload byte.
+- **Frame-count bound.** A DATA frame may be shorter than `frame_pt_max` at any
+  position. A writer flushes short frames on a timer (W13), so that a crash costs
+  at most one flush interval. To bound a reader's work, an object MUST satisfy,
+  after every DATA frame:
+
+  ```
+  data frames so far  ≤  ceil(plaintext bytes so far / MIN_AVG) + FLUSH_ALLOWANCE
+                      =  ceil(plaintext bytes so far / 4096) + 65536
+  ```
+
+  A reader MUST check this before it decrypts each DATA frame, taking that frame's
+  plaintext length as `ct_len - 16`. It MUST reject a frame that would break the
+  bound as `malformed_frame`, at that frame's index.
+- **Why these values.**
+  - **`MIN_AVG` equals `FRAME_PT_MAX_MIN`.** A writer that seals only frames of
+    `frame_pt_max` bytes, plus a short last frame, never draws on the allowance,
+    because `ceil(|P| / frame_pt_max) ≤ ceil(|P| / 4096)`. Every frame of a
+    full-frame object is covered by the first term, so the allowance counts only
+    short frames.
+  - **`FLUSH_ALLOWANCE` is 65 536 short frames per object.** At the Gateway's
+    flush rate of at most one per second of activity (W13), that covers more than
+    18 hours of uninterrupted activity. After that the writer seals only full
+    frames, and the recording continues unaffected.
+  - **The work is bounded.** Beyond the full-frame rate, a reader performs at most
+    65 536 extra AEAD operations per object, whatever the object's size. A crafted
+    object cannot make a reader run one AEAD operation per payload byte.
+  - **It can be checked while streaming.** The bound holds for every prefix, so a
+    streaming reader enforces it without knowing the object's length.
+- **No empty frames.** A writer MUST NOT emit an empty DATA frame. A reader MUST
+  reject a DATA frame with `ct_len < 17` as `malformed_frame`, even when the
+  ciphertext would authenticate.
 - **No empty frames.** A writer MUST NOT emit an empty DATA frame. A reader MUST
   reject a DATA frame with `ct_len < 17` as `malformed_frame`, even when the
   ciphertext would authenticate.
@@ -534,7 +578,7 @@ commits to the status and the chain head as well as to the ciphertext.
 
 ### 7.6 Index arithmetic
 
-`index` is a `u64`. Section 3 limits an object to fewer than 2^26 frames, so the
+`index` is a `u64`. Section 3 limits an object to fewer than 2^27 frames, so the
 index cannot wrap.
 
 ### 7.7 Nonce uniqueness and usage bounds
@@ -551,7 +595,7 @@ protection provided by that key".
 - **Data key: why the nonces never repeat.**
   - `nonce` is injective on `(index, type)`, and each pair is sealed at most once
     (W4), so the nonces are pairwise distinct.
-  - `n + 1 < 2^26`, far below the 2^64 values of the index field.
+  - `n + 1 < 2^27`, far below the 2^64 values of the index field.
   - The data key is fresh for every object (6.2). Even a CSPRNG that repeats its
     output yields distinct data keys, because `tag2` differs.
 - **HPKE context.** Each object creates one HPKE sender context and uses it for
@@ -560,8 +604,8 @@ protection provided by that key".
   `CA <= ((s + q + 1)^2) / 2^129` for AES-GCM under one key.
   - `s` is the number of 16-byte blocks of plaintext and AAD; `q` is the number of
     encryptions.
-  - Under `MAX_OBJECT_LEN = 2^38` with full 4 096-byte frames: `q < 2^26`,
-    `s < 2^34.1`, so `CA <= 2^-61.0`.
+  - Under `MAX_OBJECT_LEN = 2^38` and the frame-count bound: `q < 2^26.01` and
+    `s < 2^34.1`, so `CA <= 2^-60.9`.
   - At the Gateway's default 4 GiB budget with 16 KiB frames, the bound is about
     2^-73.
 - **Integrity bound.** [AEAD-LIMITS] Section 6.2.2 gives
@@ -637,12 +681,14 @@ function of `P`:
 
   - If they do not fit, the writer MUST seal the longest prefix of `p` that does
     fit, if that prefix is at least one byte, and then truncate (Section 9.3).
-  - That frame is the last DATA frame, so the full-frame rule of 7.2 holds.
+  - That frame is the last DATA frame. The slack W13 keeps ensures it stays
+    within the frame-count bound of 7.2.
   - Filling the budget this way keeps the last bytes captured before the stop.
     Those are often the bytes that matter most.
 - **W4. One seal per position.** The writer MUST NOT seal two frames with the
   same `(index, type)`.
-  - Re-appending the identical bytes of the FINAL frame is not a second seal
+  - It seals the FINAL frame at most once. Every later use (a retry, the upload
+    stream, a salvage) reuses those identical bytes, which is not a second seal
     (Section 9.4).
 - **W5. Committed state.** The writer keeps a **committed state**:
   `committed_len`, the DATA count `n`, `pt_len`, and the chain state.
@@ -653,16 +699,23 @@ function of `P`:
   MUST cover exactly the DATA plaintext of committed frames.
 - **W7. One FINAL frame.** Every object the writer uploads MUST end in exactly one
   FINAL frame, and nothing may follow it.
-- **W8. Restore on error.** When an append fails, the writer MUST restore the sink
-  to `committed_len`: truncate the spool file to that length, check the length,
-  and flush.
+- **W8. Restore or salvage on error.** When an append fails, the writer MUST
+  restore the sink to `committed_len`: truncate the spool file to that length,
+  check the length, and flush.
   - If the restore succeeds, the sink is back at a frame boundary. The writer
     continues as Section 9.4 says.
   - If the restore fails, or the writer cannot establish the sink's length, the
-    object is unusable. The writer MUST NOT upload it, and MUST report `FAILED`.
+    writer **salvages**. It stops appending to the spool. It reads back the first
+    `committed_len` bytes, and MUST check them against the running SHA-256 of the
+    committed bytes (W12).
+    - If they match, it uploads those bytes followed by the FINAL frame: the
+      FINAL frame already sealed, or else one it seals now with
+      `status = TRUNCATED` at index `n`. That is a well-formed TRUNCATED object.
+    - If the read-back fails or does not match, the object is unusable. The writer
+      MUST NOT upload it, and MUST report `FAILED`.
 - **W9. Erase secrets.** The writer MUST erase `skE` and the HPKE context once
   `wrapped_key` is computed. It MUST erase `data_key` once the FINAL frame is
-  appended, or the object is abandoned. It SHOULD zeroize plaintext it
+  sealed, or the object fails. It SHOULD zeroize plaintext it
   discards.
 - **W10. The FINAL frame always fits.**
   - The writer MUST ensure, when it opens the object, that the FINAL frame's 70
@@ -678,10 +731,23 @@ function of `P`:
     would advance;
   - on an error, MUST discard those frames and their state, restore the sink to
     the committed boundary (W8), and truncate.
-- **W12. Digest of what is uploaded.** The writer MUST compute `contentDigest`
-  over the exact bytes it uploads: the bytes read back from the spool or streamed
-  to the store, the FINAL frame included. It MUST NOT compute it over the bytes it
-  handed to a queue.
+- **W12. Digest of what is uploaded.**
+  - The writer keeps a running SHA-256 over the committed bytes. It extends it
+    only when a frame is committed (W5).
+  - It MUST compute `contentDigest` over the exact bytes it uploads, the FINAL
+    frame included: the bytes read back from the spool, or streamed to the store.
+    It MUST NOT compute it over the bytes it handed to a queue.
+- **W13. Timer flushes.** A writer MAY seal buffered plaintext as a DATA frame
+  shorter than `frame_pt_max` before its buffer fills. For example, the Gateway
+  flushes at most once per second while a session is producing output, so a crash
+  of the writer loses at most one flush interval of what reached the spool.
+  - A writer that flushes SHOULD make the spool durable at the same time.
+  - The writer MUST NOT flush unless, after the flush, the DATA frame count is at
+    most `ceil(pt_len / 4096) + 65536 - 1`. That leaves one frame of slack, so the
+    last DATA frame of W3, of the 9.3 flush, or of the session end always stays
+    within the frame-count bound of 7.2.
+  - A writer that seals at most 65 536 short frames, not counting the last DATA
+    frame, meets this rule.
 
 ### 9.3 Truncation
 
@@ -720,7 +786,7 @@ stopped. The Gateway logs the reason, and the Control Plane audits the outcome.
 |---|---|---|
 | A DATA append fails; the restore succeeds | The sealed frame at `(n, DATA)` is discarded and never written anywhere. The writer truncates. | TRUNCATED. The FINAL frame at `(n, FINAL)` does not share a nonce with the discarded frame. |
 | The FINAL append fails; the restore succeeds | The writer MUST NOT discard the object. It MUST retry with the identical FINAL bytes. If the spool still refuses, it MUST append the FINAL frame to the upload stream after the spool contents (W10). | COMPLETE or TRUNCATED, as sealed. |
-| An append fails and the restore fails | The writer abandons the object (W8). | FAILED, with nothing uploaded. |
+| An append fails and the restore fails | The writer salvages (W8). It reads back and checks the committed prefix, then uploads it followed by the FINAL frame: the one already sealed, or else a TRUNCATED one. | TRUNCATED, or as already sealed. FAILED, with nothing uploaded, only if the read-back fails or does not match. |
 | An asynchronous error appears after later frames were queued | W11: the queued frames are discarded, the sink is restored to the committed boundary, and the writer truncates. | TRUNCATED. |
 
 Every sealed frame that is later discarded used its `(index, type)` exactly once.
@@ -730,12 +796,11 @@ path.
 ### 9.5 Writer algorithm
 
 ```
-open(customer_key, recording_id, frame_pt_max, B, spool):
+open(customer_key, recording_id, identity, frame_pt_max, B, spool):
     require customer_key.algorithm == KEY_SEAL_ALGORITHM_ECIES_P256_HKDF_SHA256_AES256GCM
     pkR = decode P-256 point from customer_key.public_key;  require pkR valid      # 4.1
     require 4096 <= frame_pt_max <= 2^20 and MIN_OBJECT_LEN <= B <= MAX_OBJECT_LEN
-    reserve admission capacity from the spool, including the FINAL frame (9.7, W10)
-                                              # on failure: refuse the session
+    spool.admit(identity)                     # 9.7; on refusal: refuse the session
     G = CSPRNG(32)                            # on error: refuse to record (W1)
     (data_key, ikm_e) = hedge(hedge_secret, G, recording_id, counter++)           # 6.2
     (skE, pkE) = DeriveKeyPair(ikm_e)
@@ -746,14 +811,20 @@ open(customer_key, recording_id, frame_pt_max, B, spool):
     (enc, ct) = SealBase(pkR, info, "", data_key) using (skE, pkE)
     require enc == prefix[46..111);  erase skE
     append(prefix || ct)                      # on failure: no object, report FAILED (W2)
-    committed = (len = 161, n = 0, pt_len = 0, chain = (H = 0^32, m = 0))
-    pending = "";  status = COMPLETE;  stopped = false;  abandoned = false
+    committed = (len = 161, n = 0, pt_len = 0, chain = (H = 0^32, m = 0),
+                 hash = SHA-256 running over prefix || ct)                         # W12
+    pending = "";  status = COMPLETE;  stopped = false;  salvaging = false;  fin = none
 
 push(record):                                 # record = one payload line, LF-terminated
     if stopped: erase record; return
     pending = pending || record
     while |pending| >= frame_pt_max and not stopped:
         seal_data(take(pending, frame_pt_max))
+
+timer_flush():                                # W13, e.g. at most once per second of output
+    if stopped or pending == "": return
+    if committed.n + 2 > ceil((committed.pt_len + |pending|) / 4096) + 65536: return
+    seal_data(take(pending, |pending|))
 
 capture_failed():                             # any capture failure with the sink intact
     while pending != "" and not stopped:      # flush first (9.3)
@@ -765,34 +836,33 @@ seal_data(p):
     if |p| > room:                            # W3
         if room >= 1: seal_data(p[0..room))
         truncate(); return
-    if not spool.grant(5 + |p| + 16): truncate(); return                          # 9.7
+    if not spool.grant(identity, 5 + |p| + 16): truncate(); return                # 9.7
     c = AES-256-GCM-Encrypt(data_key, nonce(committed.n, 0x00), p, aad(committed.n, 0x00))
     r = append(00 || u32(|c|) || c)           # W8: restores the sink on error
-    if r == RESTORED: truncate(); return      # the sealed frame is discarded (9.4)
-    if r == UNUSABLE: abandon(); return
-    committed.len += 5 + |c|;  committed.n += 1
+    if r != OK:                               # RESTORED, or UNRESTORABLE (salvage at finish)
+        if r == UNRESTORABLE: salvaging = true
+        truncate(); return                    # the sealed frame is discarded (9.4)
+    committed.len += 5 + |c|;  committed.n += 1;  committed.hash.update(00 || u32(|c|) || c)
     committed.pt_len += |p|;   chain_absorb(committed.chain, p)
 
 truncate():
     stopped = true;  status = TRUNCATED;  erase pending
 
-abandon():
-    abandoned = true;  stopped = true;  erase pending, data_key       # never uploaded
-
 finish():                                     # at session end
-    if abandoned: return FAILED
     while pending != "" and not stopped:
         seal_data(take(pending, min(|pending|, frame_pt_max)))
-    if abandoned: return FAILED
-    trailer = u8(status) || u64(committed.pt_len) || u64(committed.chain.m) || committed.chain.H
-    fin = 01 || u32(65) || AES-256-GCM-Encrypt(data_key, nonce(committed.n, 0x01), trailer,
-                                               aad(committed.n, 0x01))
-    r = append(fin), retried with the identical bytes on RESTORED       # 9.4
-    if r == RESTORED: upload_suffix = fin     # W10: FINAL goes into the upload stream
-    if r == UNUSABLE: abandon(); return FAILED
+    if fin is none:                           # sealed exactly once (W4)
+        trailer = u8(status) || u64(committed.pt_len) || u64(committed.chain.m) || committed.chain.H
+        fin = 01 || u32(65) || AES-256-GCM-Encrypt(data_key, nonce(committed.n, 0x01), trailer,
+                                                   aad(committed.n, 0x01))
     erase data_key
-    upload spool bytes || upload_suffix;  digest = SHA-256 of the uploaded bytes      # W12
-    report status, committed.chain.H, digest, |uploaded bytes|                       # 9.6
+    if not salvaging:
+        r = append(fin), retried with the identical bytes on RESTORED                # 9.4
+        if r == UNRESTORABLE: salvaging = true
+    body = read back spool[0 .. committed.len)                                      # W8, W12
+    if body unreadable or SHA-256(body) != committed.hash: return FAILED          # nothing uploaded
+    upload body || fin     # fin is in the spool already when its append succeeded (W10)
+    report status, committed.chain.H, SHA-256(body || fin), |body| + 70            # 9.6
 ```
 
 `chain_absorb` keeps a running SHA-256, seeded with `H`, for the record in
@@ -806,7 +876,7 @@ values:
 
 | `FinalizeRecordingRequest` field | Value |
 |---|---|
-| `status` | `RECORDING_STATUS_FINALIZED` if the trailer says COMPLETE. `RECORDING_STATUS_TRUNCATED` if it says TRUNCATED. `RECORDING_STATUS_FAILED` if there is no well-formed object (W2, W8) or the upload did not succeed. |
+| `status` | `RECORDING_STATUS_FINALIZED` if the trailer says COMPLETE. `RECORDING_STATUS_TRUNCATED` if it says TRUNCATED. `RECORDING_STATUS_FAILED` if there is no well-formed object (W2; W8 when the read-back fails) or the upload did not succeed. |
 | `hash_chain_head` | `"sha256:" \|\| hex(trailer.chain_head)` |
 | `content_digest` | `"sha256:" \|\| hex(SHA-256(uploaded bytes))` (W12) |
 | `byte_len` | the length of the uploaded bytes |
@@ -825,39 +895,80 @@ For `FAILED` there are two cases:
 
 Recordings are spooled on a shared volume. Without accounting, a recorded user who
 produces a lot of output can fill it. That fails the appends of every recording in
-flight on the Gateway, including recordings of other users. The writer therefore
-manages spool capacity explicitly.
+flight on the Gateway, including the recordings of other users. Even with a shared
+cap alone, one user can use the whole cap: other users' recordings are truncated,
+and their new sessions are refused. The writer therefore accounts for spool
+capacity per identity.
 
-- **Per-object budget.** Each object is limited by `B` (W3).
-- **Aggregate cap.** A writer MUST enforce an aggregate cap `S` on the bytes that
-  all of its spooled objects occupy. `S` SHOULD leave headroom below the free space
-  of the spool volume.
-- **Admission.** Before a recorded session starts, the writer MUST reserve from
-  `S` a guaranteed share `G_min ≥ HEADER_LEN + FINAL_FRAME_LEN`, and make the
-  FINAL frame's capacity physically available (W10).
-  - If it cannot reserve, admission fails closed. The Gateway MUST refuse the
-    session, in strict and non-strict mode alike.
-  - Spool exhaustion can be caused on purpose by a recorded user. Admitting
-    unrecorded sessions on it would let one user's output switch recording off
-    for every session admitted after.
-  - `G_min` SHOULD be at least 1 MiB.
-- **Growth.** Bytes beyond `G_min` are granted from `S` before the frame that
-  needs them is sealed (`spool.grant` in 9.5). When `S` cannot grant them, the
-  writer truncates (Section 9.3), exactly as when `B` is reached.
-- **Release.** A session's spool bytes return to `S` when its spool file is deleted:
-  after the upload, or when the object is abandoned.
-- **Isolation guarantee.** Every frame's bytes are granted before the frame is
-  sealed, and every session's FINAL frame is reserved at admission. So exhausting
-  `S` never makes an append fail for lack of space. It cannot invalidate a frame
-  already committed by any session, and it cannot prevent any session from
-  writing its FINAL frame.
-  - One session's growth can cause another session to truncate after its
-    guaranteed share. It cannot cause any session's recording to be lost.
-  - A writer that reserves the full `B` at admission (`S ≥ concurrency × B`)
-    removes even that interaction.
-- **Unforeseen exhaustion.** Exhaustion the accounting did not foresee goes
-  through W8: restore to the committed boundary, then truncate. Examples are
-  another process filling the volume, and I/O errors.
+**Identity.** The identity of a session is the authenticated SessionLayer identity
+the Control Plane authorized it for (`DecisionContext.identity`). It is not the
+login on the target node, so one person opening sessions under several logins is
+still one identity.
+
+**Caps.**
+
+- **Per-object budget `B`.** Each object is limited by `B` (W3).
+- **Aggregate cap `S`.** A writer MUST enforce a cap `S` on the bytes that all of
+  its spooled objects occupy. `S` SHOULD leave headroom below the free space of
+  the spool volume.
+- **Per-identity cap `P`.** A writer MUST enforce a cap `P` on the bytes that all
+  live recordings of one identity occupy: their admission reservations plus their
+  growth.
+  - `P` MUST be at least `G_min` and MUST NOT exceed `S / 2`. One identity can
+    therefore never hold more than half of the spool, and every other identity
+    together always keeps at least `S - P ≥ S / 2`.
+  - It is RECOMMENDED that `P ≥ B`, so one session can use its whole budget, and
+    `S ≥ 4 × P`.
+
+**Admission.** Before a recorded session starts, the writer MUST reserve a
+guaranteed share `G_min ≥ HEADER_LEN + FINAL_FRAME_LEN`. The share counts
+against both `S` and the session's identity's `P`. The writer MUST also make the
+FINAL frame's capacity physically available (W10).
+
+- **If the identity's `P` cannot cover `G_min`:** the session is refused. This
+  touches only the identity that has used up its own cap.
+- **If `S` cannot cover `G_min`:** the session is refused, and the writer MUST
+  raise an operator alert. Because no identity holds more than `S / 2`, this
+  takes the combined use of several identities.
+- **Mode.** Admission fails closed: the Gateway refuses the session in strict and
+  non-strict mode alike. Spool exhaustion can be caused on purpose by a recorded
+  user, so admitting the session unrecorded would let output switch recording
+  off.
+- **Size of `G_min`.** It SHOULD be at least 1 MiB.
+
+**Growth.** Bytes beyond `G_min` are granted before the frame that needs them is
+sealed (`spool.grant` in 9.5). A grant is made only if the identity's use stays
+within `P` and `S` has room.
+
+**Degradation.** When a grant is refused, the writer truncates (Section 9.3). The
+recording stays well-formed and covers everything committed. What happens to the
+session then depends on the cause:
+
+| Cause | Session |
+|---|---|
+| The session's own budget `B`, or its own identity's `P` | Self-inflicted: the user can reach their own limits at will. The Gateway MUST end the session in strict mode, and SHOULD end it in non-strict mode too. Otherwise the user carries on unrecorded whenever they choose. |
+| `S` is exhausted by the combined use of several identities | Not caused by this user. The Gateway applies its strict or non-strict policy, as for any capture failure, and MUST raise an operator alert. |
+
+**Release.** A session's spool bytes return to `S` and to its identity's `P` when
+its spool file is deleted, after the upload or after a failure.
+
+**Guarantees.**
+
+1. Every frame's bytes are granted before the frame is sealed, and every
+   session's FINAL frame is reserved at admission. Exhausting a cap therefore
+   never makes an append fail for lack of space. It cannot invalidate a frame
+   already committed by any session, and it cannot stop any session from
+   writing its FINAL frame. No recording is lost through spool exhaustion.
+2. One identity's spool use cannot exhaust capacity for others: it is bounded by
+   `P ≤ S / 2`. Another identity's sessions are truncated or refused only when
+   several identities together exhaust `S`, and each is still recorded up to at
+   least `G_min`.
+3. A writer that reserves the full `B` at admission (`S ≥ concurrency × B`)
+   removes even the cross-identity interaction of point 2.
+
+**Unforeseen exhaustion.** Exhaustion the accounting did not foresee goes through
+W8: restore to the committed boundary and truncate, or salvage. Examples are
+another process filling the volume, and I/O errors.
 
 ### 9.8 Configuration bounds
 
@@ -865,7 +976,8 @@ A writer MUST reject the following at configuration load, not at first use:
 
 - a `frame_pt_max` outside `[4 096, 1 048 576]`;
 - a budget below `MIN_OBJECT_LEN` or above `MAX_OBJECT_LEN`;
-- an aggregate cap `S` below `G_min`.
+- an aggregate cap `S` below `2 × G_min`;
+- a per-identity cap `P` below `G_min` or above `S / 2`.
 
 Note: the Gateway defaults are `frame_pt_max = 16 384` and a 4 GiB budget
 (`max_object_bytes`).
@@ -979,20 +1091,21 @@ read(object, keyring, record = none):
   if the open failed:                                  return INVALID(header_auth_failed), auth
 
   # 5. Frames
-  pos = 161;  i = 0;  P = "";  short = false
+  pos = 161;  i = 0;  P = ""
   loop:
     if pos == |object|:                                return INCOMPLETE(missing_final, P), auth
     if |object| - pos < 5:                             return INCOMPLETE(partial_frame, P), auth
     t = object[pos];  L = u32(object[pos+1 .. pos+5))
-    if   t == 0x00 and short:                          return INVALID(malformed_frame, i), auth
     if   t == 0x00: if L < 17 or L > F + 16:           return INVALID(malformed_frame, i), auth
     elif t == 0x01: if L != 65:                        return INVALID(malformed_frame, i), auth
     else:                                              return INVALID(malformed_frame, i), auth
+    if t == 0x00 and i + 1 > ceil((|P| + L - 16) / 4096) + 65536:      # frame-count bound (7.2)
+                                                       return INVALID(malformed_frame, i), auth
     if |object| - pos - 5 < L:                         return INCOMPLETE(partial_frame, P), auth
     pt = AES-256-GCM-Decrypt(data_key, nonce(i, t), object[pos+5 .. pos+5+L), aad(i, t))
     if decryption failed:                              return INVALID(frame_auth_failed, i), auth
     pos = pos + 5 + L
-    if t == 0x00:  P = P || pt;  short = (|pt| < F);  i = i + 1;  continue
+    if t == 0x00:  P = P || pt;  i = i + 1;  continue
 
     # FINAL frame at index i
     if pos != |object|:                                return INVALID(trailing_data, i), auth
@@ -1011,8 +1124,9 @@ read(object, keyring, record = none):
          or (record.status == "truncated" and status != 0x01):   auth = MISMATCH(status)
       elif record.hashChainHead non-empty and != "sha256:"||hex(H): auth = MISMATCH(hash_chain_head)
       elif record.kid non-empty and != hex(kid):                    auth = MISMATCH(kid)
-      elif the first record of P is complete and its
-           sessionlayer.recording_id is missing or != record.id:    auth = MISMATCH(recording_id)
+      elif the first record of P is complete, and it has a duplicate member name (R3),
+           or its sessionlayer.recording_id is missing or != record.id:
+                                                                    auth = MISMATCH(recording_id)
     return (COMPLETE if status == 0x00 else TRUNCATED, P), auth
 ```
 
@@ -1094,7 +1208,8 @@ matching row winning:
 | 7 | `unknown_key` |
 | 1 | any other INVALID |
 | 4 | INCOMPLETE |
-| 3 | TRUNCATED |
+| 8 | TRUNCATED, not authenticated |
+| 3 | TRUNCATED and ANCHORED |
 | 2 | COMPLETE, not authenticated, without the downgrade flag |
 | 0 | COMPLETE and ANCHORED, or COMPLETE and not authenticated with the downgrade flag |
 
@@ -1131,6 +1246,8 @@ size, record length, or nesting depth when parsing markers (Section 12.3).
 The codes are stable identifiers. Implementations MAY localise their messages, but
 MUST expose the code to tests and logs.
 
+### 11.1 Structure codes (container profile)
+
 | Code | Class | Raised when | Usually means |
 |---|---|---|---|
 | `unsupported_format` | unsupported | The object is shorter than 6 bytes, or its magic is not `"SLREC2"` | A pre-1.0 `SLREC1` object (the reader SHOULD name it), a future format, or not a recording |
@@ -1139,7 +1256,7 @@ MUST expose the code to tests and logs.
 | `malformed_header` | malformed | Header shorter than 161 bytes; `frame_pt_max` out of range; `enc_len != 65`; `enc` not `0x04`-prefixed, a coordinate not below `p`, or not a valid point; `wrap_len != 48` | Corruption or a broken writer |
 | `unknown_key` | key | No held key has the object's `kid` | The reader lacks the right customer key, for example after a rotation |
 | `header_auth_failed` | integrity | The HPKE open fails | A header byte, `enc` or `wrapped_key` was altered |
-| `malformed_frame` | malformed | Unknown `type`; `ct_len` outside its type's bounds; an empty DATA frame; a DATA frame after a short DATA frame | Corruption, tampering or a broken writer |
+| `malformed_frame` | malformed | Unknown `type`; `ct_len` outside its type's bounds; an empty DATA frame; a DATA frame beyond the frame-count bound (7.2) | Corruption, tampering or a broken writer |
 | `frame_auth_failed` | integrity | A frame fails AEAD decryption. The index is reported. | Tampering, reordering, splicing, a skipped index, or corruption |
 | `trailing_data` | malformed | Bytes after the FINAL frame | An appended frame, a second FINAL frame, or concatenated objects |
 | `malformed_trailer` | malformed | The trailer `status` is not 0 or 1 | A broken writer, or a forgery by a key holder |
@@ -1150,15 +1267,19 @@ MUST expose the code to tests and logs.
 Structure verdicts that are not errors: `INCOMPLETE(missing_final)` and
 `INCOMPLETE(partial_frame)`.
 
-Authenticity verdicts:
+The `unsupported` class never by itself implies tampering. A reader MUST NOT
+describe an `unsupported_*` object as tampered or corrupt.
+
+### 11.2 Authenticity verdicts (anchor profile)
 
 - `ANCHORED` is the only authenticated verdict.
 - `UNANCHORED` and `NO_ANCHOR` mean not authenticated.
-- `MISMATCH(container_format | byte_len | content_digest | status |
-  hash_chain_head | kid | recording_id)` is an authenticity failure.
+- `MISMATCH(field)` is an authenticity failure. This revision defines the fields
+  `container_format`, `byte_len`, `content_digest`, `status`,
+  `hash_chain_head`, `kid` and `recording_id`.
 
-The `unsupported` class never by itself implies tampering. A reader MUST NOT
-describe an `unsupported_*` object as tampered or corrupt.
+Later revisions of the anchor profile may add verdicts and `MISMATCH` fields
+(Section 14.3).
 
 ---
 
@@ -1194,6 +1315,21 @@ ignore what they do not recognise, as the rules below say.
       `BeginRecording`, verbatim. REQUIRED.
     - `"session_id"`: string, the session identifier. REQUIRED.
     - Readers MUST ignore other members of this object.
+
+  **No duplicate member names.** No object in the header record may contain two
+  members with the same name, in the sense of [RFC7493] Section 2.3: "Objects in
+  I-JSON messages MUST NOT have members with duplicate names".
+  - A writer MUST NOT emit one.
+  - A reader MUST detect one and reject it: as `MISMATCH(recording_id)` in 10.3
+    step 6, and as a non-conforming payload under R8.
+  - The reason: [RFC8259] Section 4 warns that for an object with duplicate names
+    "the behavior of software that receives such an object is unpredictable".
+    Common parsers disagree. Some take the last member, some the first, and some
+    fail. Without this rule, two readers would give different verdicts for the
+    same anchored object.
+  - Note: `JSON.parse` in JavaScript and Python's `json.loads` keep the last
+    member silently. A reader built on them needs a parser that reports
+    duplicates, for example Python's `object_pairs_hook`.
 
   The recording identifier sits in the payload rather than the header. That way
   it is encrypted, covered by the hash chain, and free to change format without
@@ -1440,7 +1576,7 @@ profile is:
 - Sections 3 to 8;
 - the structure checks of Section 10 (10.3 steps 1 to 5, and 10.4);
 - the structure verdicts of 10.2;
-- the codes of Section 11.
+- the structure codes of Section 11.1.
 
 A change of that kind takes a new magic (`"SLREC3"`, and so on). A magic is never
 reused with a different meaning.
@@ -1464,6 +1600,7 @@ authenticity and presents it:
 - the authenticity verdicts of 10.2;
 - 10.3 steps 0 and 6;
 - 10.5 to 10.8;
+- Section 11.2;
 - Section 13.
 
 A revision of this document may extend the anchor profile without a new magic,
@@ -1519,20 +1656,20 @@ magic.
 | **Truncation inside a frame** | storage | The partial frame cannot authenticate | `INCOMPLETE(partial_frame)`; with a record, `MISMATCH` | As above |
 | **Forged INCOMPLETE object** presented as a damaged genuine recording | public-key holder | None in the format: a forger seals its own content and cuts the object | `INCOMPLETE` with `UNANCHORED`, labelled **not authenticated** (10.5) | Offline holders without a record cannot tell it from a genuine object cut in storage. A future `PREFIX_ANCHORED` (14.3) would close this. |
 | **Writer-side truncation** (budget, spool, capture or sink failure) | operational, or recorded user | Authenticated `status = TRUNCATED` covering every committed frame; flush before stopping (9.3); the record says `truncated` | `TRUNCATED`, `ANCHORED` | Activity after the stop is not recorded. That is visible, not silent. |
-| **Spool exhaustion** to destroy recordings | recorded user | Aggregate cap, guaranteed share and FINAL reservation at admission; capacity granted before sealing; restore on error (9.7, W8, W10) | Other sessions: `TRUNCATED` at worst, never lost. New sessions: refused. | A session can be truncated after its guaranteed share by another session's growth (9.7) |
+| **Spool exhaustion** to destroy, truncate or block other users' recordings | recorded user | Per-identity cap `P ≤ S / 2`; aggregate cap; guaranteed share and FINAL reservation at admission; capacity granted before sealing; restore or salvage on error (9.7, W8, W10) | The user's own sessions: `TRUNCATED`, and ended. Other identities: unaffected by one identity. New sessions of other identities: admitted. | Several identities acting together can exhaust `S`. Each affected session is still recorded up to `G_min` and never lost. |
 | **Reordering, duplication, deletion or skipped index** of frames | storage | `index` is in the nonce and the AAD (7.3) | `frame_auth_failed` at the first displaced frame | None |
 | **Splicing** frames from another object | storage | Each object has its own data key | `frame_auth_failed` | None |
 | **Forging or stripping the final flag** | storage | `type` is in the nonce and the AAD; lengths are bounded per type | `frame_auth_failed` or `malformed_frame`; `trailing_data` after a FINAL frame | None |
 | **Header tampering or downgrade**: flags, `frame_pt_max`, `kid`, `enc` | storage | The HPKE `info` commits to `header[0..113)`; `kem_context` binds `enc` and `pkR` | `header_auth_failed`. Unknown `alg` or non-zero `flags` are rejected earlier as `unsupported_*`. | None |
 | **Point-encoding tricks**: hybrid prefix, negated `enc`, a coordinate ≥ `p` | public-key holder | Explicit prefix and range checks (5.2); `enc` bytes in `kem_context` and `info` | `malformed_header`, or `header_auth_failed` for a negated point | None |
 | **Forgery with the public key**: a well-formed object that decrypts cleanly | public-key holder | None in the format; HPKE base mode has no sender authentication. The anchor is the Control Plane's write-once, audit-chained `contentDigest`. | With a record: `MISMATCH(content_digest)` or `MISMATCH(byte_len)`. Without one: structurally valid, `UNANCHORED`, labelled not authenticated. | Offline holders without a trustworthy record cannot tell a forgery from a genuine object (13.3) |
-| **Substitution, replay or misfiling** of another genuine recording | storage, or writer bug | The digest is per recording; the payload carries the recording ID (R3) | `MISMATCH(content_digest)` or `MISMATCH(recording_id)` | None with a record |
+| **Substitution, replay or misfiling** of another genuine recording | storage, or writer bug | The digest is per recording; the payload carries the recording ID (R3); duplicate member names are rejected | `MISMATCH(content_digest)` or `MISMATCH(recording_id)` | None with a record |
 | **Key mix-up**: wrong customer key, rotation | operational | `kid` selects the key before any cryptography; `info` commits to `kid` | `unknown_key`. An edited `kid` gives `header_auth_failed`. | None |
 | **Multi-key object**: one object that opens under two customer keys | public-key holder, or malicious writer | Exactly one key per object, selected by `kid`; no trial decryption (10.4); vector `kid-dual-wrap` | One deterministic result per conforming reader | See 15.3 |
 | **Key redirection**: future recordings sealed to a key the attacker holds | Control Plane compromise, or a `recording:key-manage` holder | The key change is audited with its fingerprint, and rotation requires the current fingerprint; the Control Plane records `kid` per recording | Readers of affected recordings get `unknown_key`, and the record's `kid` shows the foreign key | Detection only, after the fact: operators MUST alert on customer-key changes (15.8) |
 | **Nonce reuse** | writer bug, RNG failure | Nonce from `(index, type)`, each sealed once (W4); data key from the hedge (6.2); one HPKE message per context | n/a (writer property); bound in 7.7 | A CSPRNG that is predictable *and* a `hedge_secret` that is known (15.4) |
 | **Invalid-curve input** against the reader's private key | public-key holder | Partial public-key validation of `enc` (5.2, [RFC9180] Section 7.1.4); cofactor 1 | `malformed_header` | None |
-| **Reader resource exhaustion** | public-key holder | `ct_len` bounded per type before allocation; full-frame rule and `FRAME_PT_MAX_MIN` (7.2); `MAX_OBJECT_LEN` counted while streaming; digest checked before decryption (10.3) | `malformed_frame`, `limit_exceeded`, `MISMATCH` | Payload parsing limits are local (10.8) |
+| **Reader resource exhaustion** | public-key holder | `ct_len` bounded per type before allocation; the frame-count bound (7.2); `MAX_OBJECT_LEN` counted while streaming; digest checked before decryption (10.3) | `malformed_frame`, `limit_exceeded`, `MISMATCH` | Payload parsing limits are local (10.8) |
 | **Escape-sequence injection on replay** | the node's user, an SFTP or forwarding client | Out of scope for the container: recorded `"o"` text is untrusted terminal output, and marker strings are client-supplied | n/a | 15.6 |
 
 ### 15.3 Key commitment
@@ -1626,8 +1763,11 @@ writing the clipboard, reporting the cursor position. Marker strings (`path`,
   volume of session activity. The format does not pad. Anyone who can list the
   object store, and the Control Plane (`byte_len`), learns approximate session
   volume.
-- **Timing.** Frames are full except the last (7.2), so frame boundaries reveal
-  no timing.
+- **Timing.** A writer that flushes on a timer (W13) produces short frames.
+  Anyone who can read the object then learns roughly how much plaintext each
+  flush interval produced: a coarse activity timeline, though not its content. A
+  writer that seals only full frames reveals no timing. This trade buys crash
+  recovery, so that at most one flush interval is lost.
 
 ### 15.8 Control Plane trust and key changes
 
@@ -1733,8 +1873,9 @@ The manifest is a JSON object [RFC8259]:
   ```
   {"recipient", "recording_id", "counter", "hedge_secret_hex", "rng_hex",
    "frame_pt_max", "budget", "records_b64": [...],
+   "flush_after_records": [k, ...],
    "capture_failure_after_record": null | k,
-   "sink_failures": [ {"append": k, "mode": "refused | partial | unrestorable", "count": c} ]}
+   "sink_failures": [ {"append": k, "mode": "refused | partial | unrestorable | unreadable", "count": c} ]}
   ```
 
   - `rng_hex` is the 32-byte `G` of 6.2.
@@ -1742,11 +1883,15 @@ The manifest is a JSON object [RFC8259]:
   - `capture_failure_after_record` is the 1-based count of records pushed before a
     capture failure is signalled. Later records are still pushed, and are
     discarded.
+  - `flush_after_records` lists the 1-based record counts after which the writer
+    makes a timer flush (W13), subject to its slack rule.
   - `sink_failures` makes the test sink fail the `k`-th append, `c` times in a
     row:
     - `refused`: the sink is left unchanged;
     - `partial`: half the bytes are written and the restore succeeds;
-    - `unrestorable`: half the bytes are written and the restore fails.
+    - `unrestorable`: half the bytes are written, the restore fails, and the
+      read-back of the committed prefix succeeds;
+    - `unreadable`: as `unrestorable`, but the read-back also fails.
   - A vector writer packs greedily, which is exactly Section 9.5.
 - **`intermediates`** is present for positive vectors, to help debug a key
   schedule:
@@ -1870,9 +2015,8 @@ key, the way a key holder could.
 | `frame-deleted` | Frame 1 removed | invalid `frame_auth_failed`, index 1 |
 | `index-skipped` | FINAL re-sealed at index `n + 1`, as the SLREC1 writer's lost-index defect would produce | invalid `frame_auth_failed`, index `n` |
 | `frame-from-other-object` | Frame 1 replaced by frame 1 of another object sealed to A | invalid `frame_auth_failed`, index 1 |
-| `data-short-not-last` | Frame 0 re-sealed with `frame_pt_max - 1` bytes, followed by the original frame 1 | invalid `malformed_frame`, index 1 |
 | `type-data-to-final-same-size` | An object whose only DATA frame carries 49 bytes; that frame's type set to `0x01` | invalid `frame_auth_failed`, index 0 |
-| `type-final-to-data-after-short` | The same object; the FINAL type set to `0x00`, which follows a short DATA frame | invalid `malformed_frame`, index 1 |
+| `type-final-to-data-same-size` | The same object; the FINAL type set to `0x00` | invalid `frame_auth_failed`, index 1 |
 | `type-data-to-final-size` | The type of frame 0 set to `0x01` (`ct_len` 4 112, not 65) | invalid `malformed_frame`, index 0 |
 | `type-unknown` | The type of frame 0 set to `0x02` | invalid `malformed_frame`, index 0 |
 | `data-empty` | DATA frame 0 re-sealed with an empty plaintext (`ct_len = 16`) | invalid `malformed_frame`, index 0 |
@@ -1882,6 +2026,9 @@ key, the way a key holder could.
 | `trailing-byte` | One `0x00` byte appended | invalid `trailing_data` |
 | `two-finals` | The FINAL frame appended again | invalid `trailing_data` |
 | `frame-nonces` | A table of `(index, type)` with the expected `nonce` and `aad` bytes, for indexes 0, 255, 256, 65 536, 2^32 and 2^34 − 1 | each derivation matches |
+| `frame-count-at-bound` | 65 553 DATA frames of 1 byte each: `ceil(65553 / 4096) + 65536 = 65553`, exactly at the bound. The last byte is LF. No `cp_record`. (`object_file`) | complete, unanchored |
+| `frame-count-over-bound` | 65 554 DATA frames of 1 byte each, one over the bound (`object_file`) | invalid `malformed_frame`, index 65 553 |
+| `frame-count-full-plus-allowance` | Three full 4 096-byte frames, then 65 536 frames of 1 byte, then a last frame of 5 bytes (`object_file`) | complete, unanchored |
 
 **Incomplete.**
 
@@ -1919,6 +2066,7 @@ key, the way a key holder could.
 | `record-kid` | `cp_record.kid` = B's `kid` | complete, mismatch `kid` |
 | `record-recording-id` | `cp_record.id` differs from the payload's `sessionlayer.recording_id` | complete, mismatch `recording_id` |
 | `record-payload-without-id` | A writer-produced object whose header record lacks `sessionlayer`, with its own true record | complete, mismatch `recording_id` |
+| `record-header-duplicate-id` | An object whose header record holds `"recording_id"` twice, first a foreign ID, then the record's own `id`, sealed with its own true record. A reader that keeps the last member would wrongly report anchored. | complete, mismatch `recording_id` |
 
 `limit_exceeded` has no vector: an object over 2^38 bytes cannot be shipped. Each
 reader tests it, including the streaming byte count, with a length it fakes.
@@ -1931,7 +2079,11 @@ also runs it as an ordinary vector.
 | `writer-data-refused` | The append of DATA frame 1 refused once | truncated, covering frame 0 only; anchored |
 | `writer-data-partial` | A DATA append writes half its bytes and fails; the restore succeeds | truncated, covering every frame before it; anchored |
 | `writer-final-refused` | The FINAL append refused 3 times in a row | the FINAL frame is appended to the upload stream; complete, anchored |
-| `writer-unrestorable` | A DATA append writes half its bytes, and the restore fails | no object; the record is `failed` with empty values |
+| `writer-unrestorable` | A DATA append writes half its bytes, and the restore fails | salvaged: the committed prefix plus a TRUNCATED FINAL frame; anchored |
+| `writer-final-unrestorable` | The FINAL append writes half its bytes, and the restore fails | salvaged with the FINAL frame as sealed: identical to `complete-basic`; anchored |
+| `writer-unreadable` | A DATA append fails, the restore fails, and the read-back fails | no object; the record is `failed` with empty values |
+| `writer-flush` | `complete-basic`'s records with `flush_after_records` = every record | complete, anchored; same `P` as `complete-basic`, more DATA frames |
+| `writer-hedge-tag1` | `tag1` for `gateway_id = "gw-test"`, and `hedge_secret` from an Ed25519 `sk_hedge` given in the vector (6.2) | `tag1` bytes and `hedge_secret` match |
 
 **Encoding.** These run against the key-canonicalisation obligation, not the reader.
 
@@ -1970,6 +2122,8 @@ also runs it as an ordinary vector.
   Information", RFC 5480.
 - **[RFC8259]** Bray, T., Ed., "The JavaScript Object Notation (JSON) Data
   Interchange Format", RFC 8259.
+- **[RFC7493]** Bray, T., Ed., "The I-JSON Message Format", RFC 7493. Section 2.3:
+  object constraints.
 - **[RFC3629]** Yergeau, F., "UTF-8, a transformation format of ISO 10646",
   RFC 3629.
 - **[ASCIICAST2]** asciinema, "asciicast v2",
@@ -2008,9 +2162,9 @@ u16 | wrappedKey`, and its frames have the form `ctLen u32 | ct`.
 | Key wrap | Custom ECIES: a KEK from HKDF over the ECDH output, then AES-GCM with a constant AAD | HPKE base mode [RFC9180] with a test-vector obligation; `info` commits to `header[0..113)` |
 | Writer randomness | CSPRNG only | Hedged per [RFC8937] |
 | End of stream | None: a tail-truncated object decrypts cleanly | An authenticated FINAL frame with status, length and chain head |
-| Frame header | `ctLen` only, unbounded | `type` + `ct_len`, bounded per type; full frames except the last |
+| Frame header | `ctLen` only, unbounded | `type` + `ct_len`, bounded per type; frame count bounded by payload size |
 | Nonce / AAD | `0^4 \|\| u64(i)` / `u64(i)` | `0^3 \|\| u64(i) \|\| u8(type)` / `u64(i) \|\| u8(type)` |
 | Ephemeral key encoding | Any length accepted by some readers | Exactly 65 bytes, uncompressed, prefix checked by the reader |
-| Write failure | The index advances before the append, so a later frame lands at the wrong position and the whole object becomes unreadable | Committed state, restore on error, FINAL frame reserved and retried, and spool admission. The object stays readable and verifiable. |
+| Write failure | The index advances before the append, so a later frame lands at the wrong position and the whole object becomes unreadable | Committed state, restore or salvage on error, the FINAL frame reserved and retried, and per-identity spool admission. The object stays readable and verifiable unless the committed prefix itself cannot be read back. |
 | Hash chain | Extended before sealing, so it can cover lines that were never written | Covers committed records only |
 | Authenticity anchor | Not checked by readers | Readers report authenticated or not, checked against the record's `contentDigest` |

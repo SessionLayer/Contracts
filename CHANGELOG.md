@@ -29,13 +29,16 @@ SLREC2 closes these defects of the pre-1.0 format:
   of sequence, and every reader rejects the recording at that frame. The SLREC2
   writer instead:
   - advances only over appends it has confirmed;
-  - restores the spool to the last frame boundary on an error;
+  - restores the spool to the last frame boundary on an error, or salvages the
+    committed prefix when it cannot;
   - reserves and retries the final frame;
   - flushes what it captured before a failure;
-  - admits a session only once spool capacity is reserved for it.
+  - admits a session only once spool capacity is reserved for it, under a
+    per-identity cap of at most half the spool.
 
-  A failure leaves a readable, verifiable TRUNCATED recording. One session filling
-  the spool can no longer destroy other sessions' recordings.
+  A write failure now leaves a readable, verifiable TRUNCATED recording. The only
+  exception is when the committed prefix itself cannot be read back. No user can
+  use up the spool capacity of others.
 - **Key wrap.** SLREC1 used a custom ECIES. SLREC2 seals the data key with RFC 9180
   HPKE base mode: DHKEM(P-256, HKDF-SHA256), HKDF-SHA256 and AES-256-GCM. Every
   writer and reader must pass the RFC 9180 test vectors for that suite.
@@ -59,11 +62,14 @@ SLREC2 closes these defects of the pre-1.0 format:
 The specification also covers:
 
 - writer and reader algorithms whose check order is normative;
+- a frame-count bound that lets the writer flush short frames on a timer, so a
+  crash costs at most one flush interval, while keeping a reader's work per byte
+  bounded;
 - a stable error taxonomy;
 - a threat table;
 - the asciicast v2 profile of the payload. The payload now carries the recording
-  ID, and the profile describes how exec, SFTP, SCP, port forwarding and X11
-  appear in it;
+  ID, in a header record that may not repeat a member name. The profile
+  describes how exec, SFTP, SCP, port forwarding and X11 appear in it;
 - the format and cases of a shared test-vector file, which the Gateway's writer
   generates and all three readers run.
 
