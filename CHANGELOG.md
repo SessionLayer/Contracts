@@ -159,6 +159,20 @@ for the user-facing CA, and the `409` for a key service that cannot back the CA
 or a key or Vault mount that is or was another CA kind's. Descriptions only: no
 schema change, so no `BREAKING-CHANGES.md` row.
 
+**CA rotation is staged.** `POST /v1/cas/{caId}/rotate` used to provision a key
+and promote it in one step, so a new session-CA key signed certificates before
+any node trusted it. It now stops at `incoming`. Two new operations finish the
+job: `POST /v1/cas/{caId}/promote` makes the incoming CA active, and
+`POST /v1/cas/{caId}/drain` retires the outgoing one. A drain waits until
+certificates the outgoing key signed have expired - 5 minutes for the session
+CA, the host-certificate lifetime for the host CA - unless `force` is set, which
+is for a key believed compromised. `GET /v1/cas/{caKind}/public-key` adds
+`trusted`: every key the kind trusts, `incoming` and `outgoing` included, which
+is what a node's `TrustedUserCAKeys` or a client's `@cert-authority` entries must
+hold through a rotation. The audit catalog adds `ca.promote` and `ca.drain`, and
+`ca.rotate` now means a rotation began. No change `oasdiff` reports as breaking,
+but a client that expected `rotate` to promote must now call `promote`.
+
 **The recording container is specified.** `contracts/recording/slrec-v2.md`
 specifies SLREC2, the container in which the Gateway seals a session recording to
 the customer-held key before the recording goes to WORM storage. The bundle has
