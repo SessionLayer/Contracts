@@ -5,18 +5,19 @@ version here is a **bundle tag** for this repo, independent of (but mapped
 against) the three sub-contracts' own versions - see `README.md` "Tag scheme"
 and `contracts/VERSIONING.md` for what each number means and how it moves.
 
-## Unreleased - a recording says whether it is whole, and which key opens it
+## Unreleased - a recording says whether it is whole, who can open it, and whether it is authentic
 
-`contracts/recording/slrec-v2.md` specifies SLREC2, the container in which the
-Gateway seals a session recording to the customer-held key before the recording
-goes to WORM storage. The bundle has not specified this format until now. It is the
-longest-lived thing the platform writes: objects are read years after the Gateway
-that wrote them has been replaced. The pre-1.0 format, SLREC1, was defined only by
-its three implementations, and they disagree about which header bytes they check.
-SLREC2 gets a new magic, so a 1.0 reader reports an SLREC1 object as unsupported,
-not as tampered.
+`contracts/recording/slrec-v2.md` specifies SLREC2. It is the container in which
+the Gateway seals a session recording to the customer-held key before the recording
+goes to WORM storage. The bundle has not specified this format until now.
 
-SLREC2 closes five defects of the pre-1.0 format.
+It is the longest-lived thing the platform writes: objects are read years after the
+Gateway that wrote them has been replaced. The pre-1.0 format, SLREC1, was defined
+only by its three implementations, and they disagree about which header bytes they
+check. SLREC2 gets a new magic, so a 1.0 reader reports an SLREC1 object as
+unsupported, not as tampered.
+
+SLREC2 closes these defects of the pre-1.0 format:
 
 - **Truncation.** Nothing marked the end of an SLREC1 object, so one cut at a frame
   boundary still decrypted cleanly. Every SLREC2 object now ends in one
@@ -26,49 +27,66 @@ SLREC2 closes five defects of the pre-1.0 format.
 - **Write failures.** When a write failed, for example at the object-size cap, the
   SLREC1 writer had already used up a frame index. The next frame then landed out
   of sequence, and every reader rejects the recording at that frame. The SLREC2
-  writer reserves room for the final frame and checks the budget before it seals,
-  and it ends a failed capture with an authenticated TRUNCATED status. A capture
-  that stops early now gives a readable, verifiable prefix.
+  writer instead:
+  - advances only over appends it has confirmed;
+  - restores the spool to the last frame boundary on an error;
+  - reserves and retries the final frame;
+  - flushes what it captured before a failure;
+  - admits a session only once spool capacity is reserved for it.
+
+  A failure leaves a readable, verifiable TRUNCATED recording. One session filling
+  the spool can no longer destroy other sessions' recordings.
+- **Key wrap.** SLREC1 used a custom ECIES. SLREC2 seals the data key with RFC 9180
+  HPKE base mode: DHKEM(P-256, HKDF-SHA256), HKDF-SHA256 and AES-256-GCM. Every
+  writer and reader must pass the RFC 9180 test vectors for that suite.
+  - The HPKE `info` commits to every header byte before the sealed key.
+  - The writer's randomness is hedged as RFC 8937 describes, so a failing random
+    number generator no longer means two recordings share a key.
 - **Key identity.** SLREC1 objects did not say which customer key they need. SLREC2
-  carries a key ID (the SHA-256 of the canonical public key), binds it into the key
-  derivation and the key wrap, and forbids readers to try several keys.
-- **Header authentication.** SLREC1 left the algorithm byte, the reserved byte and
-  the length fields unauthenticated. In SLREC2 the key wrap authenticates every
-  header byte before the wrapped key. Readers reject an unknown algorithm or a
-  non-zero flag as unsupported.
+  carries a key ID (the SHA-256 of the canonical public key), and forbids readers
+  to try several keys. An object that opens under two keys therefore shows each
+  conforming reader the same thing.
+- **Header checks.** SLREC1 left the algorithm byte, the reserved byte and the
+  length fields unauthenticated. Readers now reject an unknown algorithm or a
+  non-zero flag as unsupported, and check the ephemeral key's point encoding
+  themselves.
 - **Authenticity.** The format is public-key encryption, so anyone holding the
-  customer public key can build a well-formed object. SLREC2 makes the Control
-  Plane's recorded content digest the authenticity check, and requires readers to
-  apply it whenever they have the record.
+  customer public key can build a well-formed object. SLREC2 readers report
+  whether an object is authenticated against the Control Plane's recorded content
+  digest. They never present a structurally valid but unauthenticated object, or
+  an incomplete one, as verified.
 
 The specification also covers:
 
-- writer and reader algorithms whose check order is normative, so every object
-  has exactly one outcome;
+- writer and reader algorithms whose check order is normative;
 - a stable error taxonomy;
 - a threat table;
-- the asciicast v2 profile of the payload, including how exec, SFTP, SCP, port
-  forwarding and X11 appear in it;
-- the format and the cases of a shared test-vector file. The Gateway's writer
-  generates that file, and all three readers run it.
+- the asciicast v2 profile of the payload. The payload now carries the recording
+  ID, and the profile describes how exec, SFTP, SCP, port forwarding and X11
+  appear in it;
+- the format and cases of a shared test-vector file, which the Gateway's writer
+  generates and all three readers run.
+
+The byte format is frozen once a release writes it. The authenticity rules form a
+separate profile that can gain verdicts without a new magic. An example is anchoring
+an incomplete prefix by a header digest that the Control Plane records up front.
 
 `VERSIONING.md` and both READMEs now list the recording container as a contract.
-It is versioned by its magic, not negotiated, and a reader keeps reading a format
-for as long as objects in it can be within retention.
+It is versioned by its magic, not negotiated. A reader keeps reading a format for
+as long as objects in it can be within retention.
 
-Two contract changes the specification depends on are deliberately left out of this
-entry, so that this bump touches no generated code:
+The specification depends on two contract changes made elsewhere:
 
-- `RecordingResource` does not expose the content digest or the key ID. Until an
-  additive OpenAPI change adds them, a reader without `audit:read` cannot anchor a
-  recording.
-- The customer-key endpoint must start refusing non-canonical keys, so that its
-  published fingerprint equals the key ID.
+- `RecordingResource` gains `contentDigest`, `objectVersionId`, `kid` and
+  `containerFormat`, through the companion OpenAPI change. Until then no Dashboard
+  read is authenticated.
+- The customer-key endpoint refuses non-canonical keys, so that its published
+  fingerprint equals the key ID.
 
 A MINOR bump when released: it adds a contract. No proto, OpenAPI or wire
-definition moves, and no consumer's generated code changes. The gRPC protocol stays
-`1.1`, the wire protocol `1.0`, the OpenAPI URI major `v1`, and `info.version`
-`0.1.0`.
+definition moves here, and no consumer's generated code changes. The gRPC protocol
+stays `1.1`, the wire protocol `1.0`, the OpenAPI URI major `v1`, and
+`info.version` `0.1.0`.
 
 ## v0.3.1 - the comments say only what the schema cannot
 

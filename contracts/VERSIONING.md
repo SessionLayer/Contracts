@@ -28,7 +28,9 @@ long as retention lasts, by readers released years after the writer. The N-1
 window in §4 therefore does not apply to it. Each format version has its own
 magic, and a magic is never reused. A reader keeps reading every format version
 a released Gateway has written, for as long as any object of that version can
-still be within retention. `recording/slrec-v2.md` §14 states the rules.
+still be within retention. Within a format version the byte layout is frozen, but
+the rules by which a reader decides authenticity form a separate profile that may
+gain verdicts additively. `recording/slrec-v2.md` §14 states the rules.
 
 ---
 

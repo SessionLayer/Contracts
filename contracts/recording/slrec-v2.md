@@ -1,24 +1,36 @@
 # Session Recording Container - SLREC2 (specification)
 
-**Status:** normative contract for the 1.0 recording format. Once a released
-Gateway writes SLREC2, the byte layout, the cryptographic parameters and the
-reader rules in this document are frozen. Section 14 says what may still change.
+**Status:** normative contract for the 1.0 recording format. It has two parts, and
+Section 14 says how each may change:
 
-**Parties.** The **Gateway** writes the object. The **Dashboard** player and
-offline tools (the export decryptor and any customer tooling) read it. The
-**Control Plane** records the values that anchor the object's authenticity, but
-never sees the plaintext or the data key (`recording.proto`, `Recording` service).
+- The **container profile** (Sections 3 to 8, the structure checks of Section 10,
+  and Section 11) defines the bytes. Once a released Gateway writes SLREC2, it is
+  frozen.
+- The **anchor profile** `slrec2-anchor/1` (Sections 10.1, 10.2 authenticity,
+  10.3 steps 0 and 6, 10.5 to 10.8, and 13) says how a reader decides whether an
+  object is authentic, and what it tells a person. It can be extended
+  additively.
+
+**Parties.**
+
+- The **Gateway** writes the object.
+- The **Dashboard** player and offline tools (the export decryptor and any
+  customer tooling) read it.
+- The **Control Plane** records the values that anchor an object's
+  authenticity. It never sees the plaintext or the data key (`recording.proto`,
+  `Recording` service).
 
 **Scope.** This document specifies:
 
 - the byte format of a sealed recording object;
 - its key schedule;
 - the writer and reader algorithms;
+- the writer's failure model;
 - the error taxonomy;
 - the plaintext payload carried inside the object (Section 12).
 
-It does not cover upload credentials, WORM retention or REST access. Those live in
-`proto/.../recording.proto` and `openapi/openapi.yaml`.
+It does not cover upload credentials, WORM retention or REST access control. Those
+live in `proto/.../recording.proto` and `openapi/openapi.yaml`.
 
 ---
 
@@ -36,14 +48,19 @@ Paragraphs that begin "Note:" are informative wherever they appear.
 - `a || b` is byte-string concatenation. `x[i..j)` is bytes `i` (inclusive) to
   `j` (exclusive) of `x`. `|x|` is the length of `x` in bytes.
 - `0^n` is `n` zero **bytes**.
-- Quoted labels such as `"SLREC2"` are ASCII byte strings with no terminator
-  and no length prefix.
+- Quoted labels such as `"SLREC2"` are ASCII byte strings with no terminator and
+  no length prefix.
 - `SHA-256` is the hash function of FIPS 180-4.
 - `AES-256-GCM-Encrypt(key, nonce, plaintext, aad)` and its `Decrypt` are
-  `AEAD_AES_256_GCM` from [RFC5116] Section 5.2. The nonce is 12 bytes and the tag is
-  16 bytes. The output is the ciphertext followed by the tag, so it is exactly 16
-  bytes longer than the plaintext. `Decrypt` either returns the plaintext or fails.
-- `HKDF-SHA256(salt, ikm, info, L)` is HKDF [RFC5869] with SHA-256.
+  `AEAD_AES_256_GCM` from [RFC5116] Section 5.2.
+  - The nonce is 12 bytes and the tag is 16 bytes.
+  - The output is the ciphertext followed by the tag, so it is exactly 16 bytes
+    longer than the plaintext.
+  - `Decrypt` either returns the plaintext or fails.
+- `HKDF-Extract`, `HKDF-Expand` and `HKDF-SHA256(salt, ikm, info, L)` are HKDF
+  [RFC5869] with SHA-256.
+- `SealBase`, `OpenBase`, `SetupBaseS`, `SetupBaseR`, `Encap`, `Decap`,
+  `DeriveKeyPair` and `SerializePublicKey` are the HPKE functions of [RFC9180].
 - Hex values are lowercase when displayed.
 
 ---
@@ -53,37 +70,45 @@ Paragraphs that begin "Note:" are informative wherever they appear.
 ```
 object  = header || data_frame* || final_frame
 
-header  = common header (44 bytes)             magic, alg, flags, frame_pt_max, kid
-          || key block for alg 1 (129 bytes)   ephemeral key, wrapped data key
+header  = common header (44 bytes)              magic, alg, flags, frame_pt_max, kid
+          || key block for alg 1 (117 bytes)    HPKE enc, HPKE-sealed data key
 
 frame   = type (1) || ct_len (u32) || ciphertext (ct_len bytes)
-            type 0x00 DATA  : AES-256-GCM over a slice of the payload
+            type 0x00 DATA  : AES-256-GCM over the next slice of the payload
             type 0x01 FINAL : AES-256-GCM over the 49-byte trailer
 ```
 
-**Key hierarchy.** The customer holds a P-256 key pair. The Control Plane holds
-only the public half and hands it to the Gateway at `BeginRecording`. For each
-recording the Gateway:
+**Key hierarchy.** The customer holds a P-256 key pair that is used for nothing
+else. The Control Plane holds only the public half and hands it to the Gateway at
+`BeginRecording`. For each recording, the Gateway:
 
-1. draws a fresh 256-bit **data key** and a fresh ephemeral P-256 key;
-2. derives a **KEK** from ECDH(ephemeral, customer public key);
-3. wraps the data key under the KEK;
-4. encrypts the payload in frames under the data key.
+1. derives a fresh 256-bit **data key** and an ephemeral HPKE key pair. It
+   draws them from its CSPRNG, hedged against RNG failure (Section 6.2);
+2. seals the data key to the customer public key with HPKE base mode,
+   `DHKEM(P-256, HKDF-SHA256)`, `HKDF-SHA256`, `AES-256-GCM` [RFC9180]. The HPKE
+   `info` commits to every header byte before the sealed key;
+3. encrypts the payload in frames under the data key.
 
-Only the customer private key can unwrap the data key.
+Only the customer private key can open the data key.
 
-**What the format guarantees by itself.** Frames cannot be reordered, dropped,
-duplicated or spliced between objects without detection. Every header byte before
-the wrapped key is authenticated. A final frame proves that the writer closed the
-object, and it carries the writer's account of what it wrote: status, plaintext
-length and hash-chain head. An object without one is INCOMPLETE.
+**What the format guarantees by itself.**
 
-**What it cannot guarantee.** Anyone holding the customer public key can produce a
-well-formed object that decrypts cleanly, because ECIES has no sender
-authentication. A recording is **authentic** only when its bytes match the
-`content_digest` that the Control Plane recorded, write-once and audit-chained, at
-`FinalizeRecording`. Readers MUST check it whenever a Control Plane record is
-available (Section 10).
+- Frames cannot be reordered, dropped, duplicated or spliced between objects
+  without detection.
+- Every header byte before the sealed key is authenticated.
+- A FINAL frame proves that a holder of the data key closed the object. It
+  carries the writer's account of what it wrote: status, plaintext length and
+  hash-chain head. An object without one is INCOMPLETE.
+
+**What it cannot guarantee.**
+
+- Anyone holding the customer public key can produce a well-formed object that
+  decrypts cleanly, because HPKE base mode has no sender authentication.
+- A recording is **authenticated** only when its bytes match the
+  `contentDigest` that the Control Plane recorded at `FinalizeRecording`, which
+  is write-once and audit-chained.
+- A reader always says whether an object was authenticated. It never
+  calls a structurally valid but unauthenticated object verified (Section 10).
 
 The frame construction is an instance of the STREAM pattern of [HRRV15]. Each
 frame's nonce and associated data carry its position and a final-frame flag, so
@@ -94,35 +119,39 @@ still detected.
 
 ## 3. Constants and limits
 
+Values marked **alg 1** belong to the key block of `alg = 0x01`. A future `alg`
+may define other values for them (Section 5.3).
+
 | Name | Value | Meaning |
 |---|---|---|
 | `MAGIC` | `53 4C 52 45 43 32` (`"SLREC2"`) | Container identifier and version |
-| `ALG_ECIES_P256_AES256GCM` | `0x01` | The only `alg` value defined (Section 5.3) |
 | `COMMON_HEADER_LEN` | 44 | Bytes `[0..44)`, the same layout for every `alg` |
-| `HEADER_LEN` | 173 | Total header length for `alg = 1` |
-| `WRAP_AAD_END` | 125 | Header bytes `[0..125)` are authenticated by the key wrap |
-| `EPH_PUB_LEN` | 65 | Uncompressed P-256 point |
-| `WRAPPED_KEY_LEN` | 48 | 32-byte data key + 16-byte tag |
+| `HEADER_LEN` | 161 (alg 1) | Total header length |
+| `INFO_END` | 113 (alg 1) | Header bytes `[0..113)` are committed to by the HPKE `info` |
+| `ENC_LEN` | 65 (alg 1) | HPKE `enc`: an uncompressed P-256 point |
+| `WRAPPED_KEY_LEN` | 48 (alg 1) | HPKE ciphertext of the 32-byte data key |
 | `FRAME_HEADER_LEN` | 5 | `type` (1) + `ct_len` (4) |
 | `TAG_LEN` | 16 | AES-GCM tag |
-| `FRAME_PT_MAX_MIN` | 1 | Smallest legal `frame_pt_max` |
+| `FRAME_PT_MAX_MIN` | 4 096 | Smallest legal `frame_pt_max` |
 | `FRAME_PT_MAX_MAX` | 1 048 576 (2^20) | Largest legal `frame_pt_max` |
-| `TRAILER_LEN` | 49 | Plaintext of the final frame |
+| `TRAILER_LEN` | 49 | Plaintext of the FINAL frame |
 | `FINAL_CT_LEN` | 65 | `TRAILER_LEN + TAG_LEN` |
-| `FINAL_FRAME_LEN` | 70 | `FRAME_HEADER_LEN + FINAL_CT_LEN`, the size of the final frame in the object |
-| `MIN_OBJECT_LEN` | 243 | `HEADER_LEN + FINAL_FRAME_LEN`: a well-formed object with no data frames |
+| `FINAL_FRAME_LEN` | 70 | `FRAME_HEADER_LEN + FINAL_CT_LEN` |
+| `MIN_OBJECT_LEN` | 231 (alg 1) | `HEADER_LEN + FINAL_FRAME_LEN`: a well-formed object with no DATA frames |
 | `MAX_OBJECT_LEN` | 274 877 906 944 (2^38) | Largest legal object, in bytes |
 
 Derived bounds:
 
-- A data frame occupies 22 to 1 048 597 bytes in the object (`5 + 1 + 16` to
-  `5 + 2^20 + 16`).
-- An object holds fewer than 2^34 frames, because `MAX_OBJECT_LEN / 22 < 2^34`.
+- Every DATA frame except the last carries exactly `frame_pt_max` bytes
+  (Section 7.2). A DATA frame occupies 22 to 1 048 597 bytes in the object.
+- An object holds fewer than 2^26 frames, because `MAX_OBJECT_LEN / 4 117 <
+  2^26`. A reader's work per object byte is therefore bounded: at most 21 bytes of
+  framing for every 4 096 bytes of payload.
 - The total payload length is below 2^38 bytes.
 
-`MAX_OBJECT_LEN` is a format limit. It is set by the AES-GCM usage bound in
-Section 7.7, not by any deployment. Writers SHOULD use a much smaller per-object
-budget (Section 9.6).
+`MAX_OBJECT_LEN` and `FRAME_PT_MAX_MIN` are format limits. They are set by the
+AES-GCM usage bound in Section 7.7 and by reader cost, not by any deployment.
+Writers SHOULD use a much smaller per-object budget (Section 9.8).
 
 ---
 
@@ -130,29 +159,36 @@ budget (Section 9.6).
 
 ### 4.1 Customer key
 
-The customer key is an ECDSA/ECDH key pair on NIST P-256 (secp256r1). The Control
-Plane distributes the public half as a DER `SubjectPublicKeyInfo` in
-`CustomerKey.public_key`, with `algorithm =
+The customer key is a key pair on NIST P-256 (secp256r1). It is the HPKE recipient
+key pair `(skR, pkR)` of [RFC9180]. The Control Plane distributes the public half
+as a DER `SubjectPublicKeyInfo` in `CustomerKey.public_key`, with `algorithm =
 KEY_SEAL_ALGORITHM_ECIES_P256_HKDF_SHA256_AES256GCM` (`recording.proto`).
+
+**Dedication.** The customer key MUST be used for nothing but opening SLREC2 data
+keys. Anyone who can perform ECDH with the private key on points they choose can
+open every recording sealed to it. Examples are a KMS `DeriveSharedSecret` grant
+and a PKCS#11 session that allows raw ECDH. Granting that capability is
+equivalent to granting read access to every such recording.
 
 A writer MUST refuse to record if:
 
 - `CustomerKey.algorithm` has any other value; or
-- the key is not a valid P-256 point. That means not on the curve, coordinates not
-  below the field prime, or the point at infinity.
+- the key is not a valid P-256 point. That means not on the curve,
+  coordinates not below the field prime, or the point at infinity.
 
-Note: the `alg` byte in the object (Section 5.3) is a codepoint of this format. It
-is not a copy of the `KeySealAlgorithm` enum. Both happen to be 1 for this
-construction, and enum value 2 (`RSA_OAEP_SHA256`) has no SLREC2 meaning.
+Note: the `alg` byte in the object (Section 5.3) is a codepoint of this format, not
+a copy of the `KeySealAlgorithm` enum. Both happen to be 1. Enum value 2
+(`RSA_OAEP_SHA256`) has no SLREC2 meaning.
 
 ### 4.2 Canonical encoding
 
-The canonical encoding of a P-256 public key `Q = (X, Y)` is the 91-byte DER
+The canonical encoding of a P-256 public key `Q = (X, Y)` is a 91-byte DER
 `SubjectPublicKeyInfo` that uses:
 
 - algorithm `id-ecPublicKey` (1.2.840.10045.2.1);
-- the `namedCurve` parameter `secp256r1` (1.2.840.10045.3.1.7) [RFC5480] Section 2.1.1;
-- the uncompressed point form [RFC5480] Section 2.2.
+- the `namedCurve` parameter `secp256r1` (1.2.840.10045.3.1.7), [RFC5480]
+  Section 2.1.1;
+- the uncompressed point form, [RFC5480] Section 2.2.
 
 Byte for byte, it is this fixed 26-byte prefix followed by the 65-byte point:
 
@@ -162,7 +198,8 @@ CANONICAL_SPKI(Q) = 30 59 30 13 06 07 2A 86 48 CE 3D 02 01
                     || 04 || X (32 bytes) || Y (32 bytes)
 ```
 
-`X` and `Y` are left-padded with zeros to exactly 32 bytes each.
+`X` and `Y` are left-padded with zeros to exactly 32 bytes each. The last 65 bytes
+are `SerializePublicKey(pkR)` of [RFC9180] Section 7.1.1.
 
 The same key can arrive in other valid encodings: a compressed point (`02`/`03`
 prefix, 59 bytes), or a non-minimal DER that a lenient parser accepts. Every party
@@ -176,26 +213,26 @@ kid = SHA-256(CANONICAL_SPKI(Q))          32 bytes
 ```
 
 The `kid` lets a reader pick the right private key without trying several
-(Section 10.4). It is also bound into the key derivation and the key-wrap AAD
-(Section 6), so an edited `kid` fails authentication.
+(Section 10.4). It sits in the header, which the HPKE `info` commits to
+(Section 6.3), so an edited `kid` fails authentication.
 
 ### 4.4 Control Plane obligations
 
-The Control Plane publishes an audited fingerprint of the customer recording key:
-`RecordingCustomerKey.fingerprintSha256` in the OpenAPI contract, "Lowercase hex
-SHA-256 over the DER SubjectPublicKeyInfo". The same resource returns the public key
-as "the exact text that was submitted".
+The Control Plane publishes an audited fingerprint of the customer recording key.
+It is `RecordingCustomerKey.fingerprintSha256` in the OpenAPI contract, described as
+"Lowercase hex SHA-256 over the DER SubjectPublicKeyInfo". The same resource returns
+the public key as "the exact text that was submitted".
 
 Operators match recordings to keys by comparing that fingerprint with `kid`, so the
-two MUST be equal for the same key. A Control Plane MUST therefore reject a submitted
-customer key whose DER is not exactly `CANONICAL_SPKI` of its point. Rejecting,
-rather than re-encoding, keeps both OpenAPI promises: the stored text is the
-submitted text, and its fingerprint is the `kid`.
+two MUST be equal for the same key. A Control Plane MUST therefore reject a
+submitted customer key whose DER is not exactly `CANONICAL_SPKI` of its point.
+Rejecting it, rather than re-encoding it, keeps both OpenAPI promises: the stored
+text is the submitted text, and its fingerprint is the `kid`.
 
-The Control Plane SHOULD record, on the recording's metadata row, the `kid` of the
-key it returned at `BeginRecording`, and SHOULD expose it to readers (Section 13).
-The Gateway still computes `kid` from the decoded point (Section 4.2), so a
-non-canonical key that reached it some other way still yields the right `kid`.
+The Control Plane MUST record, on the recording's metadata row, the `kid` of the key
+it returned at `BeginRecording`, and expose it to readers (Section 13). The Gateway
+still computes `kid` from the decoded point (Section 4.2). A non-canonical key that
+reached it by some other route therefore still yields the right `kid`.
 
 ---
 
@@ -208,42 +245,49 @@ non-canonical key that reached it some other way still yields the right `kid`.
 | 0 | 6 | `magic` | `53 4C 52 45 43 32` (`"SLREC2"`) |
 | 6 | 1 | `alg` | `0x01` |
 | 7 | 1 | `flags` | `0x00` |
-| 8 | 4 | `frame_pt_max` | `u32`, 1 ≤ value ≤ 1 048 576 |
+| 8 | 4 | `frame_pt_max` | `u32`, 4 096 ≤ value ≤ 1 048 576 |
 | 12 | 32 | `kid` | Section 4.3 |
-| 44 | 2 | `eph_len` | `u16`, MUST be 65 (`00 41`) |
-| 46 | 65 | `eph_pub` | `04 \|\| X \|\| Y`, the writer's ephemeral P-256 public key, uncompressed |
-| 111 | 12 | `wrap_nonce` | 12 bytes from a CSPRNG |
-| 123 | 2 | `wrap_len` | `u16`, MUST be 48 (`00 30`) |
-| 125 | 48 | `wrapped_key` | Section 6.3 |
-| 173 | - | (first frame) | |
+| 44 | 2 | `enc_len` | `u16`, MUST be 65 (`00 41`) |
+| 46 | 65 | `enc` | HPKE `enc` = `SerializePublicKey(pkE)` = `04 \|\| X \|\| Y` |
+| 111 | 2 | `wrap_len` | `u16`, MUST be 48 (`00 30`) |
+| 113 | 48 | `wrapped_key` | HPKE ciphertext of the data key (Section 6.3) |
+| 161 | - | (first frame) | |
 
-Bytes `[0..44)` are the **common header**. Their layout is the same for every
-`alg` value, now and in any future revision, so that a reader that does not
-support an object's `alg` can still report its `kid` and `frame_pt_max`. Bytes
-`[44..173)` are the **key block** for `alg = 1`. A future `alg` value may define a
-different key block.
+Bytes `[0..44)` are the **common header**. Their layout is the same for every `alg`
+value, now and in any future revision. A reader that does not support an object's
+`alg` can therefore still report its `kid` and `frame_pt_max`. Bytes `[44..161)`
+are the **key block** for `alg = 1`. A future `alg` may define a different key
+block, and readers MUST determine the key block's layout from `alg` alone.
 
 ### 5.2 Field rules
 
-- **`magic`.** It identifies both the container and its version. There is no
-  separate version byte. A reader MUST reject an object whose first six bytes are
-  not `MAGIC` as `unsupported_format`.
+- **`magic`.** Identifies both the container and its version. There is no separate
+  version byte. A reader MUST reject an object whose first six bytes are not
+  `MAGIC` as `unsupported_format`.
 - **`alg`.** A writer MUST write `0x01`. A reader MUST reject any other value as
   `unsupported_alg`.
 - **`flags`.** All eight bits are reserved. A writer MUST write `0x00`. A reader
-  MUST reject any non-zero value as `unsupported_flags`. The key wrap
-  authenticates the byte (Section 6.3), so a flag that a future revision defines
-  cannot be stripped without detection.
-- **`frame_pt_max`.** The largest plaintext a data frame of this object may carry.
-  A writer MUST write a value in `[1, 1 048 576]`. A reader MUST reject a value
-  outside that range as `malformed_header`, and uses the value to bound `ct_len`
-  before it allocates (Section 10.3).
+  MUST reject any non-zero value as `unsupported_flags`. The HPKE `info` commits
+  to this byte (Section 6.3), so a flag defined by a future revision cannot be
+  stripped without detection.
+- **`frame_pt_max`.** The plaintext size of every DATA frame except the last.
+  - A writer MUST write a value in `[4 096, 1 048 576]`.
+  - A reader MUST reject a value outside that range as `malformed_header`.
+  - The reader uses the value to bound `ct_len` before it allocates (Section 10.3).
 - **`kid`.** Section 4.3.
-- **`eph_len`, `eph_pub`.** `eph_len` MUST be 65 and `eph_pub[0]` MUST be `0x04`.
-  `eph_pub` MUST decode to a valid P-256 point. Section 6.1 defines the validation.
-  The compressed form is not permitted: the key derivation hashes these exact
-  bytes, so the encoding is fixed.
-- **`wrap_nonce`.** 12 bytes from a CSPRNG, written once per object.
+- **`enc_len`, `enc`.**
+  - `enc_len` MUST be 65.
+  - A reader MUST itself check that `enc[0]` is `0x04` and that `X` and `Y`, read as
+    integers, are each below the field prime `p`. Only then does it hand `enc` to
+    its ECDH or HPKE library, which validates the point as [RFC9180] Section 7.1.4
+    requires.
+  - Any failure is `malformed_header`.
+  - The reader cannot leave the prefix check to its library. At least one widely
+    used library accepts the X9.62 *hybrid* form (prefix `0x06` or `0x07`, also 65
+    bytes) for a 65-byte input. HPKE commits to the `enc` bytes as received, so a
+    writer can seal a valid object over such an encoding. A reader that relied on
+    its library would then accept an object that other conforming readers reject.
+    The vector `eph-hybrid-prefix` (Section 16) pins this case.
 - **`wrap_len`, `wrapped_key`.** `wrap_len` MUST be 48.
 
 ### 5.3 `alg` registry
@@ -251,8 +295,12 @@ different key block.
 | Value | Meaning |
 |---|---|
 | `0x00` | Invalid. Never assigned. |
-| `0x01` | ECDH on P-256, HKDF-SHA256, AES-256-GCM key wrap and AES-256-GCM frames, as specified in this document |
-| `0x02`-`0xFF` | Unassigned. Assigned only by a revision of this document, never reused. |
+| `0x01` | HPKE base mode with `DHKEM(P-256, HKDF-SHA256)` (KEM `0x0010`), `HKDF-SHA256` (KDF `0x0001`) and `AES-256-GCM` (AEAD `0x0002`) for the data key; AES-256-GCM frames. Specified in this document. |
+| `0x02` | **Reserved** for HPKE with a hybrid post-quantum KEM (for example `MLKEM768-P256`, `0x0050`, or `X-Wing`, `0x647A`, in the IANA HPKE KEM registry), with `HKDF-SHA256` and `AES-256-GCM`. Not specified. A writer MUST NOT write it, and a reader MUST reject it as `unsupported_alg` until a revision of this document specifies it. |
+| `0x03`-`0xFF` | Unassigned. Assigned only by a revision of this document, never reused. |
+
+The `0x02` reservation is documentation only. It names the migration path of
+Section 15.5. It does not protect any object written under `alg = 0x01`.
 
 ### 5.4 `flags` registry
 
@@ -262,95 +310,136 @@ No bits are assigned. A bit is assigned only by a revision of this document.
 
 ## 6. Key schedule (`alg = 1`)
 
-### 6.1 Ephemeral key and ECDH
+### 6.1 HPKE suite
 
-The writer generates a fresh P-256 key pair `(e, E)` from a CSPRNG for every
-object, and MUST NOT reuse it for another object. It computes:
+| Parameter | Value | [RFC9180] identifier |
+|---|---|---|
+| Mode | base | `mode_base = 0x00` |
+| KEM | `DHKEM(P-256, HKDF-SHA256)` | `0x0010` |
+| KDF | `HKDF-SHA256` | `0x0001` |
+| AEAD | `AES-256-GCM` | `0x0002` |
+| API | single-shot `SealBase` / `OpenBase` ([RFC9180] Section 6.1), one message, sequence number 0 | |
+| `aad` | the empty string | |
+| `info` | Section 6.3 | |
 
-```
-Z = x-coordinate of (e * Q), as exactly 32 bytes, big-endian, left-padded with zeros
-```
+The `aad` is empty so that single-shot APIs without an `aad` input can open the
+data key. Everything the `aad` would have authenticated goes into `info` instead.
 
-where `Q` is the customer public key. This is the Diffie-Hellman output `DH()` of
-[RFC9180] Section 4.1 for P-256, whose length `Ndh` is 32, "corresponding to the
-x-coordinate of the resulting elliptic curve point".
+### 6.2 Hedged randomness
 
-The reader, holding customer private scalar `d`, computes `Z = x(d * E)` the same
-way.
-
-**Validation.** Before the ECDH, both sides MUST perform partial public-key
-validation on the other side's public key, as [RFC9180] Section 7.1.4 requires:
-
-> "For P-256, P-384, and P-521, senders and recipients MUST perform partial public
-> key validation on all public key inputs, as defined in Section 5.6.2.3.4 of
-> [keyagreement]. This includes checking that the coordinates are in the correct
-> range, that the point is on the curve, and that the point is not the point at
-> infinity."
-
-The writer validates `Q`. The reader validates `E`. A reader that finds `E` invalid
-MUST report `malformed_header`. Both sides MUST also abort if the ECDH result is the
-point at infinity. Since P-256 has cofactor 1 and the inputs are validated, that
-cannot happen for an honest pair.
-
-Note: an implementation that converts `Z` to an integer and back MUST keep the
-leading zero bytes. Roughly one object in 256 has `Z[0] = 0x00`, and a vector pins
-this case (Section 16).
-
-### 6.2 KEK derivation
+The writer derives the data key and the ephemeral HPKE key pair from its CSPRNG
+through the construction of [RFC8937] Section 3. RFC 9180 Section 9.7.5
+recommends that construction for HPKE senders:
 
 ```
-kek_info = "SessionLayer/recording/SLREC2/kek" || eph_pub || kid       (33 + 65 + 32 = 130 bytes)
-KEK      = HKDF-SHA256(salt = empty, ikm = Z, info = kek_info, L = 32)
+G          = 32 bytes from the CSPRNG
+tag2       = "SessionLayer/recording/SLREC2/hedge"
+             || u16(|recording_id|) || recording_id || u64(counter)
+okm        = HKDF-Expand(HKDF-Extract(salt = hedge_secret, ikm = G), info = tag2, L = 64)
+data_key   = okm[0..32)
+ikm_e      = okm[32..64)
+(skE, pkE) = DeriveKeyPair(ikm_e)            # [RFC9180] Section 7.1.3, DHKEM(P-256, HKDF-SHA256)
 ```
 
-- **Salt.** Empty. [RFC5869] Section 2.2 says of the salt: "if not provided, it is set
-  to a string of HashLen zeros". An empty salt and a 32-byte all-zero salt give the
-  same HMAC key, so either spelling is conformant. The extract step of HPKE's DHKEM
-  ([RFC9180] Section 4.1, `LabeledExtract("", "eae_prk", dh)`) also uses an empty salt.
-- **Info.** It binds the ephemeral public key and the recipient key identifier.
-  This mirrors DHKEM's `kem_context = concat(enc, pkRm)` ([RFC9180] Section 4.1).
-  `kid` stands in for `pkRm`, because it is a collision-resistant function of
-  `pkRm`. Every component has a fixed length, so the concatenation is unambiguous.
+- **`recording_id`.** The recording identifier string returned by
+  `BeginRecording`, as UTF-8 bytes.
+- **`counter`.** A `u64` that the writer increments for every object it writes,
+  and never repeats while `hedge_secret` is unchanged. `tag2` is therefore unique
+  for every use, as [RFC8937] Section 4 requires.
+- **`hedge_secret`.** 32 bytes that the writer holds for the life of its process.
+  It MUST NOT be logged, exported or used for anything else.
+  - It SHOULD be `H(Sig(sk, tag1))` per [RFC8937] Section 3, computed with a
+    deterministic signature by a long-term private key the writer holds. If it is
+    instead drawn from the CSPRNG at start-up, the hedge still prevents two
+    objects from sharing a data key or ephemeral key when the CSPRNG repeats
+    itself, but it no longer protects against a CSPRNG that is predictable from
+    start-up.
+- **RNG failure.** If the CSPRNG reports an error, the writer MUST refuse to record
+  before it writes a header, and MUST NOT fall back to any other source.
 
-### 6.3 Data key and key wrap
+The hedge changes nothing a reader sees. Vectors inject `G`, `hedge_secret`,
+`recording_id` and `counter` (Section 16).
+
+### 6.3 Sealing the data key
 
 ```
-data_key    = 32 bytes from a CSPRNG, fresh for every object
-wrap_aad    = "SessionLayer/recording/SLREC2/wrap" || header[0..125)      (34 + 125 = 159 bytes)
-wrapped_key = AES-256-GCM-Encrypt(KEK, wrap_nonce, data_key, wrap_aad)  (48 bytes)
+header[0..113) = "SLREC2" || 01 || 00 || u32(frame_pt_max) || kid
+                 || u16(65) || SerializePublicKey(pkE) || u16(48)
+info           = "SessionLayer/recording/SLREC2" || SHA-256(header[0..113))     (29 + 32 = 61 bytes)
+(enc, ct)      = SealBase(pkR, info, aad = "", pt = data_key)                     # with the key pair (skE, pkE) of 6.2
+wrapped_key    = ct                                                               (48 bytes)
 ```
 
-`header[0..125)` runs from the first byte of `magic` to the last byte of `wrap_len`.
-It covers `alg`, `flags`, `frame_pt_max`, `kid`, `eph_len`, `eph_pub`, `wrap_nonce`
-and `wrap_len`. The writer encodes those fields first, then computes `wrapped_key`
-over them.
+- **The `info` commits to every header byte before `wrapped_key`.** That covers
+  `alg`, `flags`, `frame_pt_max`, `kid`, both length fields and `enc`. A change to
+  any of them changes the HPKE key schedule, and the open fails.
+- **`info` is hashed** so that it stays within 64 bytes. [RFC9180] Section 7.2.1
+  says "The RECOMMENDED limit for these values is 64 bytes", for interoperability
+  with implementations that allocate statically.
+- **The writer encapsulates with the key pair `(skE, pkE)` it derived in 6.2.**
+  This is the `Encap` of [RFC9180] Section 4.1 with `GenerateKeyPair()` replaced by
+  `DeriveKeyPair(ikm_e)`, the way RFC 9180's own test vectors use `ikmE`. The
+  writer needs `pkE` before it can compute `info`, so it MUST NOT let its HPKE
+  library draw the ephemeral key itself. `enc` is `SerializePublicKey(pkE)`, and
+  the writer MUST check that the `enc` returned by `SealBase` equals the bytes it
+  put in the header.
+- **`kid` is not the only binding to the recipient.** DHKEM's
+  `kem_context = concat(enc, pkRm)` ([RFC9180] Section 4.1) binds `pkR` itself.
+  `kid` adds early key selection and the Control Plane cross-check.
 
-The reader MUST compute `wrap_aad` from the bytes it read, not from re-encoded
-values. A failed decryption is `header_auth_failed`. The decrypted data key MUST be
-exactly 32 bytes; it always is when the tag verifies, because `wrap_len` is fixed.
+### 6.4 Opening the data key
 
-The KEK is used for exactly one AEAD encryption. The writer MUST erase `e`, `Z` and
-`KEK` once `wrapped_key` is computed. It MUST erase `data_key` once the final frame
-is sealed.
+```
+info     = "SessionLayer/recording/SLREC2" || SHA-256(object[0..113))
+data_key = OpenBase(enc = object[46..111), skR, info, aad = "", ct = object[113..161))
+```
 
-### 6.4 Parameter summary
+- **`info` from the bytes read.** The reader MUST compute `info` from the bytes it
+  read, not from re-encoded values.
+- **Failure.** A failed open is `header_auth_failed`. The opened data key is
+  exactly 32 bytes whenever the open succeeds, because `wrap_len` is fixed.
+- **Single-shot libraries.** A reader whose HPKE library takes `enc` and `ct` as
+  one buffer (single-shot `decrypt(enc || ct, skR, info)`) passes
+  `object[46..111) || object[113..161)`.
+
+### 6.5 HPKE conformance
+
+Every writer and every reader MUST pass the [RFC9180] test-vector entry for this
+suite in base mode. That entry has `mode = 0`, `kem_id = 16`, `kdf_id = 1` and
+`aead_id = 2` in the file [HPKE-TV] (Section 17). The obligations are:
+
+- **Readers:** from `skRm` (or `ikmR`), `enc` and `info`, reproduce
+  `shared_secret`, `key` and `base_nonce`, and open `encryptions[0]`.
+- **Writers:** additionally, from `ikmE`, reproduce `skEm`, `pkEm` and `enc`.
+
+Some libraries offer no `aad` input, for example the single-shot API of
+pyca/cryptography. Such a library cannot open `encryptions[0]`, because its
+`aad` is not empty. A reader built on one MUST check every value it can compute
+itself against the entry, and MUST open the SLREC2 vector `hpke-rfc-keys`
+(Section 16.5) through its library. That vector reuses the entry's keys and
+`info` with an empty `aad`.
+
+Note: the three readers are the Gateway's own reader (Rust), the Dashboard
+(browser WebCrypto) and the export decryptor (Python). WebCrypto has no native
+HPKE. A browser reader uses an HPKE library built on WebCrypto, or implements
+`DHKEM(P-256)` and the key schedule directly: `HKDF-Extract` as HMAC-SHA256,
+`HKDF-Expand` as an HMAC loop, then ECDH and AES-GCM. The conformance obligation
+is the same either way.
+
+### 6.6 Parameter summary
 
 | Parameter | Value |
 |---|---|
-| Curve | NIST P-256 (secp256r1) |
-| Ephemeral public key encoding | SEC 1 uncompressed point, 65 bytes |
-| ECDH output | x-coordinate, 32 bytes, big-endian |
-| KDF | HKDF-SHA256 |
-| KDF salt | empty (equivalently 32 zero bytes) |
-| KDF info | `"SessionLayer/recording/SLREC2/kek" \|\| eph_pub \|\| kid` |
-| KEK length | 32 bytes |
-| Key wrap | AES-256-GCM, 12-byte random nonce, 16-byte tag |
-| Wrap AAD | `"SessionLayer/recording/SLREC2/wrap" \|\| header[0..125)` |
-| Data key | 32 bytes, CSPRNG, one per object |
+| Recipient key | NIST P-256, dedicated (4.1) |
+| Key wrap | HPKE base mode, suite `(0x0010, 0x0001, 0x0002)`, single-shot, `aad = ""` |
+| HPKE `info` | `"SessionLayer/recording/SLREC2" \|\| SHA-256(header[0..113))`, 61 bytes |
+| Ephemeral key | `DeriveKeyPair(ikm_e)`, with `ikm_e` from the hedge (6.2) |
+| Data key | 32 bytes from the hedge (6.2), one per object |
+| Hedge | [RFC8937]: HKDF-SHA256, `salt = hedge_secret`, `ikm` = 32 CSPRNG bytes, `info` = label, recording ID, counter |
 | Frame AEAD | AES-256-GCM, 16-byte tag |
 | Frame nonce | `0^3 \|\| u64(index) \|\| u8(type)` (Section 7.3) |
 | Frame AAD | `u64(index) \|\| u8(type)` (Section 7.3) |
-| Key identifier | `SHA-256(CANONICAL_SPKI(Q))` |
+| Key identifier | `SHA-256(CANONICAL_SPKI(pkR))` |
 | Hash chain | SHA-256, 32-byte zero genesis (Section 8) |
 
 ---
@@ -367,20 +456,27 @@ Frames follow the header back to back. There is no padding and no frame count.
 | 1 | 4 | `ct_len` | `u32`, the length of `ct` |
 | 5 | `ct_len` | `ct` | `AES-256-GCM-Encrypt(data_key, nonce(index, type), pt, aad(index, type))` |
 
-`index` is the frame's zero-based position among all frames of the object, final
-frame included. It is never written to the object: both sides derive it by
+`index` is the frame's zero-based position among all the object's frames, the FINAL
+frame included. It is never written to the object; both sides derive it by
 counting.
 
 ### 7.2 Frame types and lengths
 
 | `type` | Name | Plaintext | `ct_len` |
 |---|---|---|---|
-| `0x00` | DATA | the next 1 to `frame_pt_max` bytes of the payload | `17 ≤ ct_len ≤ frame_pt_max + 16` |
+| `0x00` | DATA | the next bytes of the payload: exactly `frame_pt_max` bytes, except in the last DATA frame, which carries 1 to `frame_pt_max` | `17 ≤ ct_len ≤ frame_pt_max + 16` |
 | `0x01` | FINAL | the 49-byte trailer (Section 7.5) | exactly 65 |
 | other | - | - | invalid: `malformed_frame` |
 
-A writer MUST NOT emit an empty DATA frame. A reader MUST reject a DATA frame with
-`ct_len < 17` as `malformed_frame`, even when the ciphertext would authenticate.
+- **Full frames.** A writer MUST NOT emit a DATA frame shorter than
+  `frame_pt_max` unless it is the last DATA frame of the object. A reader MUST
+  reject a DATA frame that follows a shorter DATA frame as `malformed_frame`, at
+  the index of the frame that follows. This rule, together with
+  `FRAME_PT_MAX_MIN`, bounds the work a reader does per byte. A crafted object
+  cannot make a reader run one AEAD call per payload byte.
+- **No empty frames.** A writer MUST NOT emit an empty DATA frame. A reader MUST
+  reject a DATA frame with `ct_len < 17` as `malformed_frame`, even when the
+  ciphertext would authenticate.
 
 ### 7.3 Nonce and associated data
 
@@ -389,14 +485,14 @@ nonce(index, type) = 00 00 00 || u64(index) || u8(type)        12 bytes
 aad(index, type)   =             u64(index) || u8(type)         9 bytes
 ```
 
-Both carry the frame's position and the final flag. The type is in the **nonce** as
-well as in the AAD. That keeps a DATA frame and the FINAL frame at the same index on
-different nonces, which the writer's truncation path relies on (Section 9.3).
-
-Read as an [RFC5116] Section 3.2 nonce, this is a 3-byte zero Fixed field and a
-9-byte Counter with value `256 * index + type`. The counter values a writer uses
-(`0, 256, 512, ..., 256(n-1), 256n + 1`) strictly increase, and that section
-permits skipped counter values.
+- **What they carry.** Both carry the frame's position and the final flag.
+- **Why the type is also in the nonce.** It is in the nonce as well as in the
+  AAD, so a DATA frame and the FINAL frame at the same index use different
+  nonces. The writer's failure paths rely on that (Section 9.4).
+- **As an RFC 5116 nonce.** Read as an [RFC5116] Section 3.2 nonce, this is a
+  3-byte zero Fixed field and a 9-byte Counter with value `256 * index + type`.
+  The counter values a writer uses (`0, 256, 512, ..., 256(n-1), 256n + 1`)
+  strictly increase, and that section permits skipped counter values.
 
 ### 7.4 Frame sequence
 
@@ -406,14 +502,16 @@ A well-formed object has this frame sequence:
 2. exactly one FINAL frame at index `n`, which
 3. ends exactly at the end of the object.
 
-Bytes after the FINAL frame are `trailing_data`, and that includes a second FINAL
-frame. A reader that reaches the end of the object without having read a FINAL
-frame reports INCOMPLETE (Section 10.2).
+Rules for readers:
 
-The **payload** `P` is the concatenation of the DATA frame plaintexts in index
-order. Frame boundaries carry no meaning. A record (Section 8), or a multi-byte
-UTF-8 sequence, may span two or more frames. A reader MUST NOT decode or interpret a
-frame's plaintext on its own.
+- **Bytes after FINAL.** Bytes after the FINAL frame are `trailing_data`, and
+  that includes a second FINAL frame.
+- **No FINAL.** A reader that reaches the end of the object without having read
+  a FINAL frame reports INCOMPLETE (Section 10.2).
+- **The payload.** The payload `P` is the concatenation of the DATA frame
+  plaintexts in index order. Frame boundaries carry no meaning: a record
+  (Section 8), or a multi-byte UTF-8 sequence, may span frames. A reader MUST NOT
+  decode or interpret a frame's plaintext on its own.
 
 ### 7.5 Trailer (FINAL frame plaintext)
 
@@ -424,52 +522,52 @@ frame's plaintext on its own.
 | 9 | 8 | `chain_count` | `u64`, the number of chain records in `P` (Section 8) |
 | 17 | 32 | `chain_head` | the chain head over those records (Section 8) |
 
-- **COMPLETE** means the writer sealed everything it captured for the session.
-  `P` MUST then be empty or end with `0x0A`; a reader MUST reject a COMPLETE object
+- **COMPLETE.** The writer sealed everything it captured for the session. `P`
+  MUST then be empty or end with `0x0A`. A reader MUST reject a COMPLETE object
   whose `P` ends in any other byte as `trailer_mismatch`.
-- **TRUNCATED** means the writer stopped capturing before the session ended
-  (Section 9.3). The object covers a prefix of the session, and `P` may end in the
-  middle of a record.
+- **TRUNCATED.** The writer stopped capturing before the session ended (Section
+  9.3). The object covers a prefix of the session, and `P` may end in the middle
+  of a record.
 
-The trailer is inside the AEAD, so the writer's `content_digest` (Section 9.5)
+The trailer is inside the AEAD, so the writer's `contentDigest` (Section 9.6)
 commits to the status and the chain head as well as to the ciphertext.
 
 ### 7.6 Index arithmetic
 
-`index` is a `u64`. Section 3 limits an object to fewer than 2^34 frames, so the
-index cannot wrap. A reader MAY stop with `limit_exceeded` once the index passes
-2^34. A well-formed object never reaches that, because the object-size check
-(Section 10.3, step 1) comes first.
+`index` is a `u64`. Section 3 limits an object to fewer than 2^26 frames, so the
+index cannot wrap.
 
 ### 7.7 Nonce uniqueness and usage bounds
 
 [RFC5116] Section 2.1 requires: "Each nonce provided to distinct invocations of the
 Authenticated Encryption operation MUST be distinct, for any particular value of the
-key". Section 5.1.1 explains why: reuse "undermines all of the authenticity and
-integrity protection provided by that key". SLREC2 meets the requirement as follows.
+key". Section 5.1.1 says reuse "undermines all of the authenticity and integrity
+protection provided by that key".
 
-- **Data key.** A writer performs exactly `n + 1` encryptions under one data key,
-  with nonces `nonce(i, 0)` for `i` in `0..n-1` and `nonce(n, 1)`.
-  - `nonce` is injective on `(index, type)`, and each pair is used at most once
-    (Section 9.2, W4). So the nonces are pairwise distinct.
-  - `n + 1 < 2^34`, far below the 2^64 index values, so the counter never wraps.
-  - The data key is fresh per object. Two of `q` objects share a data key with
-    probability at most `q^2 / 2^257`, so a nonce is never in practice reused
-    across objects.
-- **KEK.** Each KEK comes from a fresh ephemeral key and encrypts one message, the
-  data key. Even a constant `wrap_nonce` could not repeat under one KEK. The random
-  `wrap_nonce` costs nothing and keeps the wrap safe if two objects ever share
-  an ephemeral key.
-- **Confidentiality.** [AEAD-LIMITS] Section 6.2.1 bounds the confidentiality advantage
-  against AES-GCM under one key as `CA <= ((s + q + 1)^2) / 2^129`. Here `s` is the
-  number of 16-byte blocks of plaintext plus AAD, and `q` is the number of
-  encryptions. Under `MAX_OBJECT_LEN = 2^38` the worst case is every DATA frame
-  carrying one byte, which gives `q < 2^33.6` and `s < 2^34.6`, so `CA <= 2^-58.7`.
-  At the Gateway's default 4 GiB budget with 16 KiB frames, the bound is about
-  2^-73.
-- **Integrity.** [AEAD-LIMITS] Section 6.2.2 gives `IA <= 2 * (v * (L + 1)) / 2^128`.
-  With frames of at most 2^16 + 1 blocks plus one AAD block, even `v = 2^48` forgery
-  attempts against one object leave `IA <= 2^-63`.
+- **Data key: how many encryptions.** A writer performs exactly `n + 1`
+  encryptions under one data key, with nonces `nonce(i, 0)` for `i` in `0..n-1`
+  and `nonce(n, 1)`. A sealed frame that the writer discards and never appends
+  also used its nonce once (Section 9.4).
+- **Data key: why the nonces never repeat.**
+  - `nonce` is injective on `(index, type)`, and each pair is sealed at most once
+    (W4), so the nonces are pairwise distinct.
+  - `n + 1 < 2^26`, far below the 2^64 values of the index field.
+  - The data key is fresh for every object (6.2). Even a CSPRNG that repeats its
+    output yields distinct data keys, because `tag2` differs.
+- **HPKE context.** Each object creates one HPKE sender context and uses it for
+  one message, at sequence number 0.
+- **Confidentiality bound.** [AEAD-LIMITS] Section 6.2.1 gives
+  `CA <= ((s + q + 1)^2) / 2^129` for AES-GCM under one key.
+  - `s` is the number of 16-byte blocks of plaintext and AAD; `q` is the number of
+    encryptions.
+  - Under `MAX_OBJECT_LEN = 2^38` with full 4 096-byte frames: `q < 2^26`,
+    `s < 2^34.1`, so `CA <= 2^-61.0`.
+  - At the Gateway's default 4 GiB budget with 16 KiB frames, the bound is about
+    2^-73.
+- **Integrity bound.** [AEAD-LIMITS] Section 6.2.2 gives
+  `IA <= 2 * (v * (L + 1)) / 2^128`. Frames are at most 2^16 + 1 blocks plus one
+  AAD block, so even `v = 2^48` forgery attempts against one object leave
+  `IA <= 2^-63`.
 - **Per message.** A frame's plaintext is at most 2^20 bytes, far below `P_MAX`
   (`2^36 - 31` octets, [RFC5116] Section 5.1).
 
@@ -478,13 +576,16 @@ integrity protection provided by that key". SLREC2 meets the requirement as foll
 ## 8. Hash chain
 
 The hash chain commits to the payload record by record. The Control Plane stores its
-head (`hash_chain_head`) and audit-chains it, without being able to decrypt the
+head (`hashChainHead`) and audit-chains it, without being able to decrypt the
 object.
 
-**Records.** Split `P` into maximal byte sequences that each end with LF (`0x0A`).
-Each such sequence, LF included, is one record. If `P` does not end with LF, the
-bytes after the last LF are a **partial record**. A partial record is not part of
-the chain. It can occur only in a TRUNCATED or INCOMPLETE object.
+**Records.**
+
+- Split `P` into maximal byte sequences that each end with LF (`0x0A`). Each such
+  sequence, LF included, is one record.
+- If `P` does not end with LF, the bytes after the last LF are a **partial
+  record**. A partial record is not part of the chain. It can occur only in a
+  TRUNCATED or INCOMPLETE object.
 
 **Chain.**
 
@@ -496,14 +597,14 @@ chain_head  = H_m                         (= 0^32 when m = 0)
 ```
 
 When displayed or sent to the Control Plane, the head is written as `"sha256:"`
-followed by 64 lowercase hex digits. That is the `hash_chain_head` format in
-`FinalizeRecordingRequest`.
+followed by 64 lowercase hex digits.
 
-Because records are LF-terminated and the payload format forbids LF inside a
-record (Section 12.1), splitting at LF recovers exactly the records the writer
-emitted. The chain is therefore a pure function of `P`. A reader recomputes it from
-the decrypted payload, and a writer computes it from the bytes it has sealed
-(Section 9.2, W6).
+The payload format forbids LF inside a record (Section 12.1), so splitting at LF
+recovers exactly the records the writer emitted. The chain is therefore a pure
+function of `P`:
+
+- a reader recomputes it from the decrypted payload;
+- a writer computes it from the bytes it has appended (W6).
 
 ---
 
@@ -511,167 +612,260 @@ the decrypted payload, and a writer computes it from the bytes it has sealed
 
 ### 9.1 Inputs
 
-- the customer key from `BeginRecording`;
-- a `frame_pt_max`;
-- a per-object byte budget `B`, with `MIN_OBJECT_LEN ≤ B ≤ MAX_OBJECT_LEN`;
-- an append-only sink;
-- a stream of payload records (Section 12).
+- The customer key and the recording identifier from `BeginRecording`.
+- A `frame_pt_max`.
+- A per-object byte budget `B`, with `MIN_OBJECT_LEN ≤ B ≤ MAX_OBJECT_LEN`.
+- A spool: an append-only sink whose capacity is shared with other recordings
+  (Section 9.7).
+- The writer's `hedge_secret` and object counter (Section 6.2).
+- A stream of payload records (Section 12).
 
 ### 9.2 Requirements
 
-- **W1. Fresh secrets.** The writer MUST draw `data_key`, the ephemeral key pair
-  and `wrap_nonce` from a CSPRNG, fresh for every object.
+- **W1. Hedged secrets.** The writer MUST derive `data_key` and the ephemeral key
+  pair as Section 6.2 specifies, fresh for every object. It MUST refuse to
+  record, before writing a header, if its CSPRNG reports an error.
 - **W2. Header first.** The writer MUST append the complete header before any
-  frame. If it cannot append the header, there is no object, and the writer
-  reports `FAILED` (Section 9.5).
-- **W3. Budget reservation.** Before it seals DATA frame `n` with plaintext `p`, the
-  writer MUST check that the frame and the final frame both still fit:
+  frame. If it cannot append the header, there is no object, and it reports
+  `FAILED` (Section 9.6).
+- **W3. Budget.** Before it seals DATA plaintext `p`, the writer checks that the
+  frame and the FINAL frame both still fit:
 
   ```
-  |object so far| + 5 + |p| + 16 + FINAL_FRAME_LEN ≤ B
+  committed_len + 5 + |p| + 16 + FINAL_FRAME_LEN ≤ B
   ```
 
-  If they do not fit, the writer MUST NOT seal `p`. It then either seals a shorter
-  prefix of `p` that fits (MAY), or truncates (Section 9.3). With this
-  reservation, the final frame always fits.
-- **W4. One seal per position.** The writer MUST NOT seal two frames with the same
-  `(index, type)`.
-- **W5. Advance after append.** The DATA index advances only after a DATA frame has
-  been appended in full. The FINAL frame's index MUST equal the number of DATA
-  frames appended.
-- **W6. Chain over sealed bytes.** The writer MUST compute `pt_len`, `chain_count`
-  and `chain_head` over the DATA plaintext it has appended, and nothing else.
-  Bytes that were buffered, or sealed but not appended, are not covered.
-- **W7. One final frame.** The writer MUST finish every object it uploads with
-  exactly one FINAL frame, and MUST NOT append anything after it.
-- **W8. Unknown sink state.** If an append may have written part of a frame, or the
-  writer otherwise cannot establish that the sink holds exactly `header || frames
-  0..n-1`, the object is unusable. The writer MUST NOT upload it and MUST report
-  `FAILED`.
-- **W9. Erase secrets.** The writer SHOULD zeroize buffered plaintext that it
-  discards, and MUST erase key material as Section 6.3 requires.
+  - If they do not fit, the writer MUST seal the longest prefix of `p` that does
+    fit, if that prefix is at least one byte, and then truncate (Section 9.3).
+  - That frame is the last DATA frame, so the full-frame rule of 7.2 holds.
+  - Filling the budget this way keeps the last bytes captured before the stop.
+    Those are often the bytes that matter most.
+- **W4. One seal per position.** The writer MUST NOT seal two frames with the
+  same `(index, type)`.
+  - Re-appending the identical bytes of the FINAL frame is not a second seal
+    (Section 9.4).
+- **W5. Committed state.** The writer keeps a **committed state**:
+  `committed_len`, the DATA count `n`, `pt_len`, and the chain state.
+  - The committed state advances only when the sink confirms that a frame has been
+    appended in full.
+  - The FINAL frame's index MUST equal the committed DATA count.
+- **W6. Chain over committed bytes.** `pt_len`, `chain_count` and `chain_head`
+  MUST cover exactly the DATA plaintext of committed frames.
+- **W7. One FINAL frame.** Every object the writer uploads MUST end in exactly one
+  FINAL frame, and nothing may follow it.
+- **W8. Restore on error.** When an append fails, the writer MUST restore the sink
+  to `committed_len`: truncate the spool file to that length, check the length,
+  and flush.
+  - If the restore succeeds, the sink is back at a frame boundary. The writer
+    continues as Section 9.4 says.
+  - If the restore fails, or the writer cannot establish the sink's length, the
+    object is unusable. The writer MUST NOT upload it, and MUST report `FAILED`.
+- **W9. Erase secrets.** The writer MUST erase `skE` and the HPKE context once
+  `wrapped_key` is computed. It MUST erase `data_key` once the FINAL frame is
+  appended, or the object is abandoned. It SHOULD zeroize plaintext it
+  discards.
+- **W10. The FINAL frame always fits.**
+  - The writer MUST ensure, when it opens the object, that the FINAL frame's 70
+    bytes can be written. It does this either by preallocating them in the spool,
+    or by keeping the FINAL frame out of the spool and appending it to the upload
+    stream.
+  - The budget check (W3) reserves the bytes; this rule reserves the capacity
+    behind them.
+- **W11. Asynchronous sinks.** A writer whose appends complete asynchronously
+  (for example, a background thread writing the spool):
+  - MUST treat a frame as committed only once its append is confirmed;
+  - MUST hold the frames it has sealed but not yet confirmed, and the state they
+    would advance;
+  - on an error, MUST discard those frames and their state, restore the sink to
+    the committed boundary (W8), and truncate.
+- **W12. Digest of what is uploaded.** The writer MUST compute `contentDigest`
+  over the exact bytes it uploads: the bytes read back from the spool or streamed
+  to the store, the FINAL frame included. It MUST NOT compute it over the bytes it
+  handed to a queue.
 
 ### 9.3 Truncation
 
 The writer truncates when:
 
 - a DATA frame does not fit the budget (W3);
-- the sink refuses an append and the writer knows the sink is unchanged;
-- capture of the session fails in any other way while the sink remains intact.
+- the spool cannot supply capacity (Section 9.7);
+- an append fails and the sink is restored (W8);
+- capture of the session fails in any other way.
+
+On a capture failure that leaves the sink intact, the writer first **flushes**. It
+seals the plaintext it has already buffered, at most `frame_pt_max - 1` bytes, as
+the last DATA frame, subject to W3. Then it stops. This keeps the input captured
+before the failure, which is the input an adversary who caused the failure most
+wants gone.
 
 To truncate, the writer:
 
 1. stops sealing DATA frames;
-2. discards, and SHOULD zeroize, all buffered plaintext and all later input;
-3. leaves `pt_len`, `chain_count` and `chain_head` covering exactly the frames
-   already appended (W6);
-4. at session end, seals the FINAL frame with `status = TRUNCATED` at index `n`,
-   the number of DATA frames appended.
+2. discards, and SHOULD zeroize, all input that arrives later;
+3. leaves `pt_len`, `chain_count` and `chain_head` at the committed state (W6);
+4. at session end, appends the FINAL frame with `status = TRUNCATED` at index `n`,
+   the committed DATA count.
 
-If a DATA frame was sealed at index `n` but never appended, its ciphertext MUST be
-discarded and never written anywhere. The FINAL frame then reuses index `n` with
-type FINAL. It does not share a nonce with the discarded frame (Section 7.3), so W4
-holds and no index is skipped.
+The result is a well-formed, verifiable object that covers a prefix of the session.
+Truncation never produces an out-of-sequence index.
 
-The result is a well-formed, verifiable object. Truncation never produces an
-out-of-sequence index.
-
-Note: in strict recording mode the Gateway tears the session down on capture
+Note: in strict recording mode the Gateway tears the session down on a capture
 failure. In non-strict mode the session continues unrecorded. Either way the object
-is TRUNCATED. The trailer records that the object covers a prefix of the session,
-not why capture stopped. The Gateway logs the reason, and the Control Plane audits
-the outcome.
+is TRUNCATED. The trailer records that the object covers a prefix, not why capture
+stopped. The Gateway logs the reason, and the Control Plane audits the outcome.
 
-### 9.4 Writer algorithm
+### 9.4 Sink failures
+
+| Failure | Writer action | Result |
+|---|---|---|
+| A DATA append fails; the restore succeeds | The sealed frame at `(n, DATA)` is discarded and never written anywhere. The writer truncates. | TRUNCATED. The FINAL frame at `(n, FINAL)` does not share a nonce with the discarded frame. |
+| The FINAL append fails; the restore succeeds | The writer MUST NOT discard the object. It MUST retry with the identical FINAL bytes. If the spool still refuses, it MUST append the FINAL frame to the upload stream after the spool contents (W10). | COMPLETE or TRUNCATED, as sealed. |
+| An append fails and the restore fails | The writer abandons the object (W8). | FAILED, with nothing uploaded. |
+| An asynchronous error appears after later frames were queued | W11: the queued frames are discarded, the sink is restored to the committed boundary, and the writer truncates. | TRUNCATED. |
+
+Every sealed frame that is later discarded used its `(index, type)` exactly once.
+Re-appending the identical FINAL bytes is not a reseal. W4 therefore holds on every
+path.
+
+### 9.5 Writer algorithm
 
 ```
-open(customer_key, frame_pt_max, B, sink):
+open(customer_key, recording_id, frame_pt_max, B, spool):
     require customer_key.algorithm == KEY_SEAL_ALGORITHM_ECIES_P256_HKDF_SHA256_AES256GCM
-    Q = decode P-256 point from customer_key.public_key;  require Q valid   # Section 4.1
-    require 1 <= frame_pt_max <= 2^20
-    require MIN_OBJECT_LEN <= B <= MAX_OBJECT_LEN
-    kid      = SHA-256(CANONICAL_SPKI(Q))
-    data_key = CSPRNG(32)
-    (e, E)   = fresh P-256 key pair;  eph_pub = 04 || X(E) || Y(E)
-    Z        = x(e * Q) as 32 bytes;  abort if e*Q is the point at infinity
-    KEK      = HKDF-SHA256("", Z, "SessionLayer/recording/SLREC2/kek" || eph_pub || kid, 32)
-    wrap_nonce = CSPRNG(12)
-    prefix   = "SLREC2" || 01 || 00 || u32(frame_pt_max) || kid
-               || u16(65) || eph_pub || wrap_nonce || u16(48)          # 125 bytes
-    wrapped  = AES-256-GCM-Encrypt(KEK, wrap_nonce, data_key,
-                                   "SessionLayer/recording/SLREC2/wrap" || prefix)
-    erase e, Z, KEK
-    sink.append(prefix || wrapped)       # on failure: no object, report FAILED
-    n = 0; written = 173; pt_len = 0; pending = ""
-    status = COMPLETE; stopped = false; abandoned = false
-    chain = (H = 0^32, m = 0, record_in_progress = none)
+    pkR = decode P-256 point from customer_key.public_key;  require pkR valid      # 4.1
+    require 4096 <= frame_pt_max <= 2^20 and MIN_OBJECT_LEN <= B <= MAX_OBJECT_LEN
+    reserve admission capacity from the spool, including the FINAL frame (9.7, W10)
+                                              # on failure: refuse the session
+    G = CSPRNG(32)                            # on error: refuse to record (W1)
+    (data_key, ikm_e) = hedge(hedge_secret, G, recording_id, counter++)           # 6.2
+    (skE, pkE) = DeriveKeyPair(ikm_e)
+    kid    = SHA-256(CANONICAL_SPKI(pkR))
+    prefix = "SLREC2" || 01 || 00 || u32(frame_pt_max) || kid
+             || u16(65) || SerializePublicKey(pkE) || u16(48)                     # 113 bytes
+    info   = "SessionLayer/recording/SLREC2" || SHA-256(prefix)
+    (enc, ct) = SealBase(pkR, info, "", data_key) using (skE, pkE)
+    require enc == prefix[46..111);  erase skE
+    append(prefix || ct)                      # on failure: no object, report FAILED (W2)
+    committed = (len = 161, n = 0, pt_len = 0, chain = (H = 0^32, m = 0))
+    pending = "";  status = COMPLETE;  stopped = false;  abandoned = false
 
-push(record):                            # record = one payload line, LF-terminated
+push(record):                                 # record = one payload line, LF-terminated
     if stopped: erase record; return
     pending = pending || record
     while |pending| >= frame_pt_max and not stopped:
         seal_data(take(pending, frame_pt_max))
 
-capture_failed():                        # any non-budget capture failure, sink intact
+capture_failed():                             # any capture failure with the sink intact
+    while pending != "" and not stopped:      # flush first (9.3)
+        seal_data(take(pending, min(|pending|, frame_pt_max)))
     truncate()
 
 seal_data(p):
-    if written + 5 + |p| + 16 + 70 > B:
-        truncate(); return               # MAY instead seal a shorter prefix that fits
-    c = AES-256-GCM-Encrypt(data_key, nonce(n, 0x00), p, aad(n, 0x00))
-    r = sink.append(00 || u32(|c|) || c)
-    if r == REFUSED_UNCHANGED: discard c; truncate(); return
-    if r == FAILED_UNKNOWN:    abandon(); return        # W8: report FAILED, no upload
-    written += 5 + |c|;  n += 1
-    pt_len += |p|;  chain_absorb(p)      # extends H once per LF in p
+    room = B - committed.len - FINAL_FRAME_LEN - 5 - 16
+    if |p| > room:                            # W3
+        if room >= 1: seal_data(p[0..room))
+        truncate(); return
+    if not spool.grant(5 + |p| + 16): truncate(); return                          # 9.7
+    c = AES-256-GCM-Encrypt(data_key, nonce(committed.n, 0x00), p, aad(committed.n, 0x00))
+    r = append(00 || u32(|c|) || c)           # W8: restores the sink on error
+    if r == RESTORED: truncate(); return      # the sealed frame is discarded (9.4)
+    if r == UNUSABLE: abandon(); return
+    committed.len += 5 + |c|;  committed.n += 1
+    committed.pt_len += |p|;   chain_absorb(committed.chain, p)
 
 truncate():
-    stopped = true; status = TRUNCATED; erase pending
+    stopped = true;  status = TRUNCATED;  erase pending
 
-abandon():                               # W8
-    abandoned = true;  stopped = true;  erase pending, data_key
-    # the object is never uploaded; finish() reports FAILED with empty values (9.5)
+abandon():
+    abandoned = true;  stopped = true;  erase pending, data_key       # never uploaded
 
-finish():                                # at session end
+finish():                                     # at session end
     if abandoned: return FAILED
     while pending != "" and not stopped:
         seal_data(take(pending, min(|pending|, frame_pt_max)))
-    trailer = u8(status) || u64(pt_len) || u64(chain.m) || chain.H
-    c = AES-256-GCM-Encrypt(data_key, nonce(n, 0x01), trailer, aad(n, 0x01))
-    if sink.append(01 || u32(65) || c) fails: abandon(); return FAILED     # W8
+    if abandoned: return FAILED
+    trailer = u8(status) || u64(committed.pt_len) || u64(committed.chain.m) || committed.chain.H
+    fin = 01 || u32(65) || AES-256-GCM-Encrypt(data_key, nonce(committed.n, 0x01), trailer,
+                                               aad(committed.n, 0x01))
+    r = append(fin), retried with the identical bytes on RESTORED       # 9.4
+    if r == RESTORED: upload_suffix = fin     # W10: FINAL goes into the upload stream
+    if r == UNUSABLE: abandon(); return FAILED
     erase data_key
-    return status, chain.H, SHA-256(object), |object|     # then upload, then 9.5
+    upload spool bytes || upload_suffix;  digest = SHA-256 of the uploaded bytes      # W12
+    report status, committed.chain.H, digest, |uploaded bytes|                       # 9.6
 ```
 
-`chain_absorb` keeps a running SHA-256 seeded with `H` for the record in progress.
-It finalizes the record at each LF, updates `H` and increments `m`. A partial record
-at the end of `P` is left out, as Section 8 requires.
+`chain_absorb` keeps a running SHA-256, seeded with `H`, for the record in
+progress. At each LF it finalizes the record, updates `H` and increments `m`. A
+partial record at the end of `P` is left out, as Section 8 requires.
 
-### 9.5 Reporting to the Control Plane
+### 9.6 Reporting to the Control Plane
 
-After it uploads the object, the writer calls `FinalizeRecording` with these values:
+After it uploads the object, the writer calls `FinalizeRecording` with these
+values:
 
 | `FinalizeRecordingRequest` field | Value |
 |---|---|
-| `status` | `RECORDING_STATUS_FINALIZED` if the trailer says COMPLETE; `RECORDING_STATUS_TRUNCATED` if it says TRUNCATED; `RECORDING_STATUS_FAILED` if there is no well-formed object (W2, W8) or the upload did not succeed |
+| `status` | `RECORDING_STATUS_FINALIZED` if the trailer says COMPLETE. `RECORDING_STATUS_TRUNCATED` if it says TRUNCATED. `RECORDING_STATUS_FAILED` if there is no well-formed object (W2, W8) or the upload did not succeed. |
 | `hash_chain_head` | `"sha256:" \|\| hex(trailer.chain_head)` |
-| `content_digest` | `"sha256:" \|\| hex(SHA-256(object))`, over the exact bytes uploaded |
-| `byte_len` | `\|object\|` |
+| `content_digest` | `"sha256:" \|\| hex(SHA-256(uploaded bytes))` (W12) |
+| `byte_len` | the length of the uploaded bytes |
+| `object_version_id` | the object-store version identifier the upload returned |
 
 For `FAILED` there are two cases:
 
 - **The upload did not succeed but a well-formed object existed.** The writer
   SHOULD still report that object's `content_digest`, `byte_len` and
   `hash_chain_head`. A PUT whose response was lost may still have stored the
-  object, and the digest lets a reader verify it later.
-- **There is no well-formed object.** The writer MUST leave all three empty or zero.
+  object, and the digest lets an offline reader verify it later.
+- **There is no well-formed object.** The writer MUST leave all three empty or
+  zero.
 
-### 9.6 Configuration bounds
+### 9.7 Spool capacity and admission
 
-A writer MUST reject at configuration load, not at first use:
+Recordings are spooled on a shared volume. Without accounting, a recorded user who
+produces a lot of output can fill it. That fails the appends of every recording in
+flight on the Gateway, including recordings of other users. The writer therefore
+manages spool capacity explicitly.
 
-- a `frame_pt_max` outside `[1, 1 048 576]`;
-- a budget below `MIN_OBJECT_LEN` or above `MAX_OBJECT_LEN`.
+- **Per-object budget.** Each object is limited by `B` (W3).
+- **Aggregate cap.** A writer MUST enforce an aggregate cap `S` on the bytes that
+  all of its spooled objects occupy. `S` SHOULD leave headroom below the free space
+  of the spool volume.
+- **Admission.** Before a recorded session starts, the writer MUST reserve from
+  `S` a guaranteed share `G_min ≥ HEADER_LEN + FINAL_FRAME_LEN`, and make the
+  FINAL frame's capacity physically available (W10).
+  - If it cannot reserve, admission fails closed. The Gateway MUST refuse the
+    session, in strict and non-strict mode alike.
+  - Spool exhaustion can be caused on purpose by a recorded user. Admitting
+    unrecorded sessions on it would let one user's output switch recording off
+    for every session admitted after.
+  - `G_min` SHOULD be at least 1 MiB.
+- **Growth.** Bytes beyond `G_min` are granted from `S` before the frame that
+  needs them is sealed (`spool.grant` in 9.5). When `S` cannot grant them, the
+  writer truncates (Section 9.3), exactly as when `B` is reached.
+- **Release.** A session's spool bytes return to `S` when its spool file is deleted:
+  after the upload, or when the object is abandoned.
+- **Isolation guarantee.** Every frame's bytes are granted before the frame is
+  sealed, and every session's FINAL frame is reserved at admission. So exhausting
+  `S` never makes an append fail for lack of space. It cannot invalidate a frame
+  already committed by any session, and it cannot prevent any session from
+  writing its FINAL frame.
+  - One session's growth can cause another session to truncate after its
+    guaranteed share. It cannot cause any session's recording to be lost.
+  - A writer that reserves the full `B` at admission (`S ≥ concurrency × B`)
+    removes even that interaction.
+- **Unforeseen exhaustion.** Exhaustion the accounting did not foresee goes
+  through W8: restore to the committed boundary, then truncate. Examples are
+  another process filling the volume, and I/O errors.
+
+### 9.8 Configuration bounds
+
+A writer MUST reject the following at configuration load, not at first use:
+
+- a `frame_pt_max` outside `[4 096, 1 048 576]`;
+- a budget below `MIN_OBJECT_LEN` or above `MAX_OBJECT_LEN`;
+- an aggregate cap `S` below `G_min`.
 
 Note: the Gateway defaults are `frame_pt_max = 16 384` and a 4 GiB budget
 (`max_object_bytes`).
@@ -682,11 +876,34 @@ Note: the Gateway defaults are `frame_pt_max = 16 384` and a 4 GiB budget
 
 ### 10.1 Inputs
 
-- the object bytes;
-- a **keyring** of customer private keys, each indexed by its `kid`, which the
-  reader computes from the key's public half with Section 4.2;
-- optionally, the Control Plane **record** for the recording: `status`, `byte_len`,
-  `content_digest`, `hash_chain_head`.
+- **The object bytes.**
+- **A keyring** of customer private keys, each indexed by the `kid` the reader
+  computes from the key's public half (Section 4.2).
+  - Note: WebCrypto does not expose the public half of a non-extractable PKCS#8
+    key. A browser reader imports the key once as extractable, exports it as JWK
+    to read `x` and `y`, and builds `CANONICAL_SPKI` from them. It then re-imports
+    the key as non-extractable for use, and discards the extractable handle.
+- **Optionally, the Control Plane record** for the recording, and its source
+  (Section 13.3). The record is the REST `RecordingResource`. Readers use these
+  fields:
+
+  | Field | Meaning | Use |
+  |---|---|---|
+  | `id` | Recording identifier | Compared with the payload's `sessionlayer.recording_id` (step 6) |
+  | `status` | `recording` \| `finalized` \| `truncated` \| `failed` | Step 6 |
+  | `sizeBytes` | `byte_len` from `FinalizeRecording` | Step 0 |
+  | `contentDigest` | `"sha256:" + 64 hex`, from `FinalizeRecording` | Step 0. If it is missing or empty, the outcome is `NO_ANCHOR`. |
+  | `hashChainHead` | `"sha256:" + 64 hex` | Step 6, when present |
+  | `kid` | 64 lowercase hex, the key the Control Plane returned at `BeginRecording` (4.4) | Step 6, when present |
+  | `containerFormat` | `slrec2` for this container | Step 0, when present |
+  | `objectVersionId` | The object-store version identifier | Fetch rule below |
+
+  `contentDigest`, `kid`, `containerFormat` and `objectVersionId` are added to
+  `RecordingResource` by the companion OpenAPI change (Section 13).
+
+- **Fetch rule.** A reader that fetches the object from the store itself, and
+  holds a record with a non-empty `objectVersionId`, MUST request that exact
+  version.
 
 ### 10.2 Outcomes
 
@@ -696,22 +913,29 @@ A reader produces two independent verdicts.
 
 | Structure | Meaning |
 |---|---|
-| `COMPLETE` | A valid FINAL frame with status COMPLETE; every check in 10.3 passed |
-| `TRUNCATED` | A valid FINAL frame with status TRUNCATED; every check passed. The writer declared that capture stopped early. |
-| `INCOMPLETE` | Every complete frame in the object authenticated, but the object ends without a FINAL frame. The reason is `missing_final` (it ends on a frame boundary) or `partial_frame` (it ends inside a frame). The object lost its tail after the writer, or the writer never closed it. |
-| `INVALID(code)` | A check failed. `code` comes from Section 11. |
+| `COMPLETE` | A valid FINAL frame with status COMPLETE; every structure check of 10.3 passed. |
+| `TRUNCATED` | A valid FINAL frame with status TRUNCATED; every structure check passed. The writer declared that capture stopped early. |
+| `INCOMPLETE` | The object ends without a FINAL frame. The reason is `missing_final` (the end falls on a frame boundary) or `partial_frame` (it falls inside a frame). Every complete frame decrypted under the object's *own* header. That proves nothing about who wrote the object, unless the object is also authenticated. |
+| `INVALID(code)` | A structure check failed. `code` comes from Section 11. |
 
 **Authenticity** is exactly one of:
 
 | Authenticity | Meaning |
 |---|---|
-| `ANCHORED` | A Control Plane record was supplied, and the object matches its `byte_len` and `content_digest`. Where the record and the trailer can both be compared, they also agree on status and chain head (10.3, step 6). |
-| `UNANCHORED` | No Control Plane record was supplied. The object may be genuine or may be a forgery by any holder of the public key (Section 15). |
-| `MISMATCH(field)` | A record was supplied and disagrees on `byte_len`, `content_digest`, `status` or `hash_chain_head`. |
+| `ANCHORED` | A Control Plane record was supplied, and the object matches its `sizeBytes` and `contentDigest`. Where the record and the trailer or payload can both be compared, they also agree (10.3 step 6). |
+| `UNANCHORED` | No record was supplied. |
+| `NO_ANCHOR` | A record was supplied, but it has no `contentDigest`. Examples: a recording that was never finalized, or `failed` with empty values. |
+| `MISMATCH(field)` | A record was supplied and disagrees on `container_format`, `byte_len`, `content_digest`, `status`, `hash_chain_head`, `kid` or `recording_id`. |
 
-A reader MUST report both verdicts. When an object fails several checks, the
-structure verdict is the first failure in the order of Section 10.3. That makes the
-outcome deterministic, which the shared test vectors (Section 16) rely on.
+An object is **authenticated** if and only if it is `ANCHORED`. `UNANCHORED` and
+`NO_ANCHOR` mean **not authenticated**: the object may be genuine, or it may be a
+forgery by any holder of the public key (Section 15). `MISMATCH` is an
+authenticity failure.
+
+A reader MUST report both verdicts, and whether the object is authenticated. When
+an object fails several checks, the structure verdict is the first failure in the
+order of Section 10.3. That makes the outcome deterministic, which the shared test
+vectors (Section 16) rely on.
 
 ### 10.3 Reader algorithm
 
@@ -720,10 +944,12 @@ The order of the checks is normative.
 ```
 read(object, keyring, record = none):
 
-  # 0. Anchor (independent of structure; computed over the exact bytes held)
+  # 0. Anchor (anchor profile; independent of structure; over the exact bytes held)
   if record is none:                                   auth = UNANCHORED
-  elif |object| != record.byte_len:                    auth = MISMATCH(byte_len)
-  elif "sha256:"||hex(SHA-256(object)) != record.content_digest:
+  elif record.contentDigest is missing or empty:       auth = NO_ANCHOR
+  elif record.containerFormat present and != "slrec2": auth = MISMATCH(container_format)
+  elif |object| != record.sizeBytes:                   auth = MISMATCH(byte_len)
+  elif "sha256:"||hex(SHA-256(object)) != record.contentDigest:
                                                        auth = MISMATCH(content_digest)
   else:                                                auth = ANCHORED
 
@@ -735,30 +961,30 @@ read(object, keyring, record = none):
   if |object| < 8:                                     return INVALID(malformed_header), auth
   if object[6] != 0x01:                                return INVALID(unsupported_alg), auth
   if object[7] != 0x00:                                return INVALID(unsupported_flags), auth
-  if |object| < 173:                                   return INVALID(malformed_header), auth
-  F = u32(object[8..12));  if F < 1 or F > 2^20:       return INVALID(malformed_header), auth
+  if |object| < 161:                                   return INVALID(malformed_header), auth
+  F = u32(object[8..12));  if F < 4096 or F > 2^20:    return INVALID(malformed_header), auth
   kid = object[12..44)
 
   # 3. Key block
-  if u16(object[44..46)) != 65 or object[46] != 0x04 or u16(object[123..125)) != 48:
+  if u16(object[44..46)) != 65 or u16(object[111..113)) != 48:
                                                        return INVALID(malformed_header), auth
-  E = decode point object[46..111);  if E fails the validation of Section 6.1:
+  enc = object[46..111)
+  if enc[0] != 0x04 or X(enc) >= p or Y(enc) >= p or enc is not a valid P-256 point:
                                                        return INVALID(malformed_header), auth
 
-  # 4. Key selection and unwrap
-  d = keyring[kid];  if absent:                        return INVALID(unknown_key), auth
-  Z = x(d * E) as 32 bytes
-  KEK = HKDF-SHA256("", Z, "SessionLayer/recording/SLREC2/kek" || object[46..111) || kid, 32)
-  data_key = AES-256-GCM-Decrypt(KEK, object[111..123), object[125..173),
-                                 "SessionLayer/recording/SLREC2/wrap" || object[0..125))
-  if decryption failed:                                return INVALID(header_auth_failed), auth
+  # 4. Key selection and open
+  skR = keyring[kid];  if absent:                      return INVALID(unknown_key), auth
+  info = "SessionLayer/recording/SLREC2" || SHA-256(object[0..113))
+  data_key = OpenBase(enc, skR, info, "", object[113..161))
+  if the open failed:                                  return INVALID(header_auth_failed), auth
 
   # 5. Frames
-  pos = 173;  i = 0;  P = ""
+  pos = 161;  i = 0;  P = "";  short = false
   loop:
     if pos == |object|:                                return INCOMPLETE(missing_final, P), auth
     if |object| - pos < 5:                             return INCOMPLETE(partial_frame, P), auth
     t = object[pos];  L = u32(object[pos+1 .. pos+5))
+    if   t == 0x00 and short:                          return INVALID(malformed_frame, i), auth
     if   t == 0x00: if L < 17 or L > F + 16:           return INVALID(malformed_frame, i), auth
     elif t == 0x01: if L != 65:                        return INVALID(malformed_frame, i), auth
     else:                                              return INVALID(malformed_frame, i), auth
@@ -766,7 +992,7 @@ read(object, keyring, record = none):
     pt = AES-256-GCM-Decrypt(data_key, nonce(i, t), object[pos+5 .. pos+5+L), aad(i, t))
     if decryption failed:                              return INVALID(frame_auth_failed, i), auth
     pos = pos + 5 + L
-    if t == 0x00:  P = P || pt;  i = i + 1;  continue
+    if t == 0x00:  P = P || pt;  short = (|pt| < F);  i = i + 1;  continue
 
     # FINAL frame at index i
     if pos != |object|:                                return INVALID(trailing_data, i), auth
@@ -778,89 +1004,125 @@ read(object, keyring, record = none):
     (m, H) = chain(P)                                  # Section 8
     if m != count or H != head:                        return INVALID(chain_mismatch), auth
 
-    # 6. Record consistency (only when the digest matched)
+    # 6. Record consistency (anchor profile; only when the digest matched)
     if auth == ANCHORED:
-      if record.status == "finalized" and status != 0x00:  auth = MISMATCH(status)
-      elif record.status == "truncated" and status != 0x01: auth = MISMATCH(status)
-      elif record.status not in {"finalized", "truncated", "failed"}: auth = MISMATCH(status)
-      elif record.hash_chain_head != "sha256:"||hex(H):     auth = MISMATCH(hash_chain_head)
+      if record.status not in {"finalized", "truncated", "failed"}
+         or (record.status == "finalized" and status != 0x00)
+         or (record.status == "truncated" and status != 0x01):   auth = MISMATCH(status)
+      elif record.hashChainHead non-empty and != "sha256:"||hex(H): auth = MISMATCH(hash_chain_head)
+      elif record.kid non-empty and != hex(kid):                    auth = MISMATCH(kid)
+      elif the first record of P is complete and its
+           sessionlayer.recording_id is missing or != record.id:    auth = MISMATCH(recording_id)
     return (COMPLETE if status == 0x00 else TRUNCATED, P), auth
 ```
 
 Notes on the algorithm:
 
 - **Bounds before reading.** `ct_len` is checked against its type's bounds before
-  the reader compares it with the bytes remaining. A huge `ct_len` is therefore
-  `malformed_frame`, never INCOMPLETE, and a reader never allocates more than
-  `frame_pt_max + 16` bytes for one frame.
-- **Status `failed`.** A record with status `failed` whose digest still matches
-  means the writer could not confirm its upload, but the object that landed is the
-  one it reported (Section 9.5). The anchor holds. Readers SHOULD say the Control
-  Plane recorded the upload as failed.
-- **Releasing plaintext.** A reader MUST NOT release the plaintext of a frame that
-  failed authentication. It MUST NOT treat a frame as final unless its type byte is
-  `0x01` and it authenticated as such.
+  the reader compares it with the bytes remaining.
+  - A huge `ct_len` is therefore `malformed_frame`, never INCOMPLETE.
+  - A reader never allocates more than `frame_pt_max + 16` bytes for one frame.
+- **Status `failed`.** A `failed` record whose digest still matches means the
+  writer could not confirm its upload, but the object that landed is the one it
+  reported (Section 9.6). The anchor holds.
+  - The Control Plane does not issue replay URLs for `failed` recordings, so this
+    case arises only for a reader that obtained the object some other way.
+  - Such a reader SHOULD say that the Control Plane recorded the upload as
+    failed.
+- **Releasing plaintext.**
+  - A reader MUST NOT release the plaintext of a frame that failed authentication.
+  - It MUST NOT treat a frame as final unless its type byte is `0x01` and it
+    authenticated as such.
+- **Digest first.** A reader that holds the whole object and a record with a
+  `contentDigest` MUST compute step 0 before it decrypts anything. A forged or
+  corrupted object then costs a hash and not a decryption.
 
 ### 10.4 Key selection
 
-A reader MUST select the private key whose `kid` equals the header `kid`. If it holds
-no such key, it MUST report `unknown_key` without performing an ECDH or an AEAD
-operation with any key it holds. A reader MUST NOT try several keys against one
-object, or fall back to other keys after a failure. AES-GCM is not key-committing
-(Section 15.3), and an object built to decrypt validly under more than one key is
-harmless only if readers never try more than one.
+- **Select by `kid`.** A reader MUST select the private key whose `kid` equals
+  the header `kid`.
+- **No matching key.** If it holds no such key, it MUST report `unknown_key`
+  without performing an ECDH, HPKE or AEAD operation with any key it holds.
+- **No trial decryption.** A reader MUST NOT try several keys against one object,
+  or fall back to other keys after a failure.
+  - AES-GCM is not key-committing (Section 15.3).
+  - Anyone holding two customer public keys can build an object whose data key
+    opens under both. Such an object is harmless only if no reader tries more
+    than one key.
+  - The vector `kid-dual-wrap` fails a reader that does.
 
 A reader SHOULD display the `kid` in lowercase hex in an `unknown_key` error, so an
-operator can match it against the Control Plane's `fingerprintSha256` for the
-customer key.
+operator can match it against the Control Plane's `fingerprintSha256`.
 
 ### 10.5 Presentation
 
+Wherever a reader shows content or a result, it MUST say whether the object is
+**authenticated** (10.2).
+
 | Structure | Authenticity | A reader... |
 |---|---|---|
-| COMPLETE | ANCHORED | MAY present the payload as the recording. |
-| TRUNCATED | ANCHORED | MAY present the payload as the recording. MUST show that capture stopped before the session ended. |
-| COMPLETE or TRUNCATED | UNANCHORED | MAY present the payload. MUST state that its authenticity was not checked against the Control Plane. MUST NOT label it verified. |
-| INCOMPLETE | UNANCHORED or ANCHORED | MUST NOT present it as a complete recording. MAY present the authenticated prefix, labelled INCOMPLETE. MUST ignore a trailing partial record. |
+| COMPLETE | ANCHORED | MAY present the payload as the authenticated recording. |
+| TRUNCATED | ANCHORED | MAY present the payload as the authenticated recording, and MUST show that capture stopped before the session ended. |
+| COMPLETE or TRUNCATED | UNANCHORED or NO_ANCHOR | MAY present the payload, labelled **structurally valid, not authenticated**. It MUST NOT call the content verified, authenticated or authentic. |
+| INCOMPLETE | any | MUST NOT present it as a complete recording. MAY present the decrypted prefix, labelled INCOMPLETE. Unless the object is ANCHORED, it MUST also label the prefix **not authenticated**: anyone holding the public key can produce an INCOMPLETE object. A trailing partial record is ignored. |
 | any | MISMATCH | MUST NOT present the payload as the recording. MAY expose the decrypted content in a separate forensic view, labelled as not matching the Control Plane record. |
-| INVALID | any | MUST NOT present the payload as the recording. MAY expose the plaintext of the frames that authenticated before the failure in a forensic view, labelled with the error code. |
+| INVALID | any | MUST NOT present the payload as the recording. MAY expose the plaintext of the frames that decrypted before the failure, in a forensic view labelled with the error code and **not authenticated**. |
 
-A command-line reader MUST exit with status 0 only for COMPLETE with ANCHORED or
-UNANCHORED. For UNANCHORED it MUST write a warning to standard error that the
-digest was not checked. It SHOULD accept the Control Plane values (at least
-`content_digest` and `byte_len`) as arguments.
+Each label MUST name the record source it relied on (Section 13.3), for example
+"authenticated against the Control Plane record".
 
-It is RECOMMENDED that a command-line reader use these distinct exit statuses:
+### 10.6 Command-line readers
+
+- **Exit status 0** is used only for COMPLETE with ANCHORED.
+- **Downgrade flag.** A command-line reader MAY offer an explicit flag, for
+  example `--allow-unanchored`. With it, COMPLETE with UNANCHORED or NO_ANCHOR
+  also exits 0.
+  - The flag MUST NOT change the outcome of any other combination.
+  - When the flag changes an exit status, the tool MUST print
+    `COMPLETE, NOT AUTHENTICATED` and the reason to standard error.
+- **Output.** A command-line reader MUST always print both verdicts. It SHOULD
+  accept the Control Plane record as an argument (a file or individual values),
+  and MUST say where the record came from.
+
+It is RECOMMENDED that command-line readers use these exit statuses, the first
+matching row winning:
 
 | Exit status | Outcome |
 |---:|---|
-| 3 | TRUNCATED |
-| 4 | INCOMPLETE |
-| 5 | MISMATCH |
+| 5 | MISMATCH (any structure) |
 | 6 | `unsupported_*` |
 | 7 | `unknown_key` |
 | 1 | any other INVALID |
+| 4 | INCOMPLETE |
+| 3 | TRUNCATED |
+| 2 | COMPLETE, not authenticated, without the downgrade flag |
+| 0 | COMPLETE and ANCHORED, or COMPLETE and not authenticated with the downgrade flag |
 
-### 10.6 Streaming readers
+### 10.7 Streaming readers
 
-A reader that decrypts frame by frame without holding the whole object (for
-example, to play a long recording in bounded memory):
+This section covers a reader that decrypts frame by frame without holding the
+whole object, for example to play a long recording in bounded memory. Such a
+reader:
 
-- MAY release each DATA frame's plaintext once that frame authenticates;
-- MUST NOT report COMPLETE, TRUNCATED or ANCHORED until it has processed the final
-  frame and compared the digest over the complete byte stream;
+- MUST count the bytes it consumes. It MUST stop with `limit_exceeded` once the
+  count exceeds `MAX_OBJECT_LEN`, and with `MISMATCH(byte_len)` once it exceeds a
+  supplied record's `sizeBytes`;
+- MAY release each DATA frame's plaintext once that frame authenticates. It MUST
+  label released content **unverified** until it has processed the FINAL frame
+  and compared the digest over the complete byte stream;
+- MUST NOT report COMPLETE, TRUNCATED or ANCHORED before that point;
 - if the stream ends without a FINAL frame, MUST then report INCOMPLETE;
 - if the digest check fails at the end, MUST then report MISMATCH, even though it
   has already shown content.
 
-### 10.7 Resource limits
+### 10.8 Resource limits
 
 A reader MAY impose local limits below the format limits, for example on object
-size, payload size or record length. Exceeding a local limit MUST be reported as
-`limit_exceeded`, never as a format or integrity error. When a Control Plane record
-is available, a reader SHOULD check `byte_len` before it downloads or decrypts, and
-the digest before it decrypts, so that a forged or corrupted object costs a hash
-and not a decryption.
+size, record length, or nesting depth when parsing markers (Section 12.3).
+
+- Exceeding a local limit MUST be reported as `limit_exceeded`, never as a format
+  or integrity error.
+- Conformance runs (Section 16) disable local limits.
 
 ---
 
@@ -874,12 +1136,12 @@ MUST expose the code to tests and logs.
 | `unsupported_format` | unsupported | The object is shorter than 6 bytes, or its magic is not `"SLREC2"` | A pre-1.0 `SLREC1` object (the reader SHOULD name it), a future format, or not a recording |
 | `unsupported_alg` | unsupported | `alg != 0x01` | A newer format revision; the reader needs an upgrade |
 | `unsupported_flags` | unsupported | `flags != 0x00` | A newer format revision; the reader needs an upgrade |
-| `malformed_header` | malformed | Header shorter than 173 bytes; `frame_pt_max` out of range; `eph_len != 65`; `eph_pub` not uncompressed or not a valid point; `wrap_len != 48` | Corruption or a broken writer |
-| `unknown_key` | key | No held key has the object's `kid` | The reader lacks the right customer key (for example after a rotation) |
-| `header_auth_failed` | integrity | The key unwrap fails | A header byte, the ephemeral key or the wrapped key was altered |
-| `malformed_frame` | malformed | Unknown `type`; `ct_len` outside its type's bounds; an empty DATA frame | Corruption, tampering or a broken writer |
+| `malformed_header` | malformed | Header shorter than 161 bytes; `frame_pt_max` out of range; `enc_len != 65`; `enc` not `0x04`-prefixed, a coordinate not below `p`, or not a valid point; `wrap_len != 48` | Corruption or a broken writer |
+| `unknown_key` | key | No held key has the object's `kid` | The reader lacks the right customer key, for example after a rotation |
+| `header_auth_failed` | integrity | The HPKE open fails | A header byte, `enc` or `wrapped_key` was altered |
+| `malformed_frame` | malformed | Unknown `type`; `ct_len` outside its type's bounds; an empty DATA frame; a DATA frame after a short DATA frame | Corruption, tampering or a broken writer |
 | `frame_auth_failed` | integrity | A frame fails AEAD decryption. The index is reported. | Tampering, reordering, splicing, a skipped index, or corruption |
-| `trailing_data` | malformed | Bytes after the FINAL frame | An appended frame, a second FINAL, or concatenated objects |
+| `trailing_data` | malformed | Bytes after the FINAL frame | An appended frame, a second FINAL frame, or concatenated objects |
 | `malformed_trailer` | malformed | The trailer `status` is not 0 or 1 | A broken writer, or a forgery by a key holder |
 | `trailer_mismatch` | integrity | `pt_len != \|P\|`; or COMPLETE with `P` not ending in LF | A broken writer, or a forgery by a key holder |
 | `chain_mismatch` | integrity | The recomputed `chain_count` or `chain_head` differs from the trailer | A broken writer, or a forgery by a key holder |
@@ -888,8 +1150,12 @@ MUST expose the code to tests and logs.
 Structure verdicts that are not errors: `INCOMPLETE(missing_final)` and
 `INCOMPLETE(partial_frame)`.
 
-Authenticity verdicts that are errors: `MISMATCH(byte_len)`,
-`MISMATCH(content_digest)`, `MISMATCH(status)` and `MISMATCH(hash_chain_head)`.
+Authenticity verdicts:
+
+- `ANCHORED` is the only authenticated verdict.
+- `UNANCHORED` and `NO_ANCHOR` mean not authenticated.
+- `MISMATCH(container_format | byte_len | content_digest | status |
+  hash_chain_head | kid | recording_id)` is an authenticity failure.
 
 The `unsupported` class never by itself implies tampering. A reader MUST NOT
 describe an `unsupported_*` object as tampered or corrupt.
@@ -898,33 +1164,48 @@ describe an `unsupported_*` object as tampered or corrupt.
 
 ## 12. Payload: the asciicast v2 profile
 
-The payload `P` is an asciicast v2 recording [ASCIICAST2] restricted by the rules
-below. Section 12.1 and the member and type definitions in 12.2 and 12.3 are
-normative. Section 12.4, how the Gateway maps SSH channel activity to events, is
-informative.
+The payload `P` is an asciicast v2 recording [ASCIICAST2], restricted by the rules
+below.
+
+- Section 12.1 and the member and type definitions in 12.2 and 12.3 are
+  normative.
+- Section 12.4, how the Gateway maps SSH channel activity to events, is
+  informative.
 
 The payload evolves additively, independently of the container. New event codes,
-marker types and members may be added without a new magic. Readers MUST ignore
-what they do not recognise, as the rules below say.
+marker types and members may be added without a new magic, and readers MUST
+ignore what they do not recognise, as the rules below say.
 
 ### 12.1 Records
 
 - **R1.** `P` is UTF-8 [RFC3629] with no byte-order mark. It is a sequence of
   records. Each record is one JSON text [RFC8259] followed by exactly one LF
   (`0x0A`).
-- **R2.** A record MUST NOT contain LF anywhere except its terminator. JSON strings
-  escape LF, so this forbids only insignificant whitespace that contains LF. A
-  writer MUST serialise each record on a single line.
-- **R3.** The first record is the **header**, a JSON object with:
+- **R2.** A record MUST NOT contain LF anywhere except as its terminator. JSON
+  strings escape LF, so this forbids only insignificant whitespace containing LF.
+  A writer MUST serialise each record on a single line.
+- **R3.** The first record is the **header**, a JSON object with these members:
   - `"version"`: integer, MUST be 2;
-  - `"width"`, `"height"`: integers ≥ 1, the terminal columns and rows at the start;
-  - `"timestamp"`: integer, Unix time in seconds at which capture began.
+  - `"width"`, `"height"`: integers ≥ 1, the terminal columns and rows at the
+    start;
+  - `"timestamp"`: integer, Unix time in seconds at which capture began;
+  - `"sessionlayer"`: an object with:
+    - `"recording_id"`: string, the recording identifier returned by
+      `BeginRecording`, verbatim. REQUIRED.
+    - `"session_id"`: string, the session identifier. REQUIRED.
+    - Readers MUST ignore other members of this object.
 
-  Other members MAY be present. Readers MUST ignore unknown members and MUST NOT
-  depend on member order.
+  The recording identifier sits in the payload rather than the header. That way
+  it is encrypted, covered by the hash chain, and free to change format without
+  touching the container. Readers check it against the Control Plane record
+  (10.3 step 6), which catches a genuine object filed under the wrong
+  recording.
+
+  Other header members MAY be present. Readers MUST ignore unknown members, and
+  MUST NOT depend on member order.
 - **R4.** Every later record is an **event**, a JSON array of exactly three
   elements `[time, code, data]`:
-  - `time` is a JSON number ≥ 0, the seconds elapsed since capture began. It MUST
+  - `time` is a JSON number ≥ 0: the seconds elapsed since capture began. It MUST
     NOT decrease from one event to the next. Integer, fraction and exponent forms
     are all valid JSON numbers, and readers MUST accept each.
   - `code` is a JSON string.
@@ -933,8 +1214,8 @@ what they do not recognise, as the rules below say.
   INCOMPLETE payload may be empty, and may end in a partial record that readers
   MUST ignore (Section 8).
 - **R6.** Writers MUST escape what [RFC8259] requires: quotation mark, reverse
-  solidus and U+0000 to U+001F. They MAY leave other code points unescaped. Readers
-  MUST accept any valid JSON string.
+  solidus and U+0000 to U+001F. They MAY leave other code points unescaped.
+  Readers MUST accept any valid JSON string.
 
   Note: [ASCIICAST2] asks for "any non-printable Unicode codepoints encoded as
   \uXXXX". This profile requires only JSON validity.
@@ -943,9 +1224,11 @@ what they do not recognise, as the rules below say.
   (or pass through) event codes it doesn't understand".
 - **R8.** R1 to R6 bind writers. A reader that interprets the payload (a player)
   may find a record that is not valid UTF-8 JSON, or that lacks the shape R3 or R4
-  requires. It MUST NOT treat that payload as conforming. It SHOULD show where the
-  bad record is and go on with the next record. The container verdict of Section 10
-  does not change: the bytes are authentic even when the payload is malformed.
+  requires.
+  - It MUST NOT treat that payload as conforming.
+  - It SHOULD show where the bad record is, and go on with the next record.
+  - The container verdicts of Section 10 do not change. A malformed payload says
+    nothing about whether the bytes are authenticated.
 
 ### 12.2 Event codes
 
@@ -963,8 +1246,8 @@ with a string member `"type"`. Generic asciicast players show it as a marker lab
 Readers that understand markers parse it. They MUST ignore unknown `type` values and
 unknown members, and MUST accept values outside the vocabularies listed below.
 
-**`"file-transfer"`.** One SFTP or SCP file operation. This is metadata only;
-file content is never placed in a marker.
+**`"file-transfer"`.** One SFTP or SCP file operation. This is metadata only; file
+content is never put into a marker.
 
 | Member | JSON type | Values |
 |---|---|---|
@@ -975,7 +1258,7 @@ file content is never placed in a marker.
 | `size` | integer ≥ 0 | Bytes transferred. 0 for metadata operations. |
 | `sha256` | string | `"sha256:"` + 64 lowercase hex digits over the transferred bytes; `"order-uncertain"`; or `""` |
 
-The `sha256` value has three cases:
+The `sha256` member takes one of three forms:
 
 - `"sha256:" + hex` is the digest over the transferred bytes. For a metadata
   operation it is the digest of the empty string.
@@ -1006,105 +1289,205 @@ Forwarded bytes themselves are never recorded.
 
 ### 12.4 How the Gateway produces events (informative)
 
-- **One stream per SSH connection.** All channels of the connection write into
-  one payload. Events from concurrent channels interleave in time order. They
-  carry no channel identifier.
-- **Header.** The header is written when the first channel opens. `width` and
-  `height` come from that channel's pty request. They are 80 and 24 when the first
-  channel is not a terminal or requested no size, and when no channel ever opened
-  (the header is then written at finalization). `timestamp` and the zero point of
-  `time` are both taken when capture starts, just after `BeginRecording`.
+- **One stream per SSH connection.** All channels of the connection write into one
+  payload. Events from concurrent channels interleave in time order. They carry no
+  channel identifier.
+- **Header.**
+  - It is written when the first channel opens.
+  - `width` and `height` come from that channel's pty request. They are 80 and 24
+    when the first channel is not a terminal or requested no size, and when no
+    channel ever opened; the header is then written at finalization.
+  - `timestamp` and the zero point of `time` are both taken when capture starts,
+    just after `BeginRecording`.
 - **Shell, exec and non-SFTP subsystems** are terminal channels:
-  - Data from the node becomes `"o"`. That includes extended data (stderr), which
-    is merged into the same output stream.
+  - Data from the node becomes `"o"`. Extended data (stderr) is merged into the
+    same output stream.
   - Data from the client becomes `"i"`.
   - For an exec channel, the command line is recorded as one `"i"` event when the
     channel opens.
   - Window-change requests become `"r"`. A later channel's initial pty size is not
     recorded.
-- **Text decoding.** Channel bytes are decoded as UTF-8 incrementally. A sequence
-  split across reads is carried over to the next read. Invalid sequences become
-  U+FFFD, and an incomplete sequence left at channel close is flushed lossily.
-  Recorded text is therefore not byte-exact for binary output.
+- **Text decoding.** Channel bytes are decoded as UTF-8 incrementally.
+  - A sequence split across reads is carried over to the next read.
+  - Invalid sequences become U+FFFD. An incomplete sequence left at channel close
+    is flushed lossily.
+  - Recorded text is therefore not byte-exact for binary output.
 - **SFTP subsystem channels** produce no `"o"` or `"i"` events. The SFTP stream is
-  decoded, and each operation becomes a `file-transfer` marker. A read or write is
-  reported once, when its handle closes, with the cumulative size and digest. A
-  stream the decoder cannot follow produces one `audit_incomplete` marker.
-- **SCP over exec** is recorded twice, on purpose: as a terminal channel (the
-  command, plus the SCP protocol stream rendered as text, file bytes included) and
-  as `file-transfer` markers (`put`/`get`). The command string therefore cannot
+  decoded, and each operation becomes a `file-transfer` marker.
+  - A read or write is reported once, when its handle closes, with the cumulative
+    size and digest.
+  - A stream the decoder cannot follow produces one `audit_incomplete` marker.
+- **SCP over exec** is recorded twice, on purpose. It appears as a terminal channel
+  (the command, plus the SCP protocol stream rendered as text, file bytes included)
+  and as `file-transfer` markers (`put`/`get`). The command string therefore cannot
   suppress content capture.
 - **Port forwarding and X11** channels produce only `opened` and `closed` markers.
   `target` has control characters removed and is at most 256 characters:
   - local forward: `"host:port"`;
   - remote forward: `"addr:port (from oaddr:oport)"`;
   - X11: `"x11 (from addr:port)"`.
-- **Sensitive content.** `"i"` events contain every keystroke, including passwords
-  typed at prompts that do not echo. The payload is as sensitive as the session.
+- **Sensitive content.** `"i"` events contain every keystroke, including
+  passwords typed at prompts that do not echo. The payload is as sensitive as the
+  session.
 
 The same file-transfer and tunnel facts also reach the Control Plane as metadata,
 through `FinalizeRecordingRequest.sftp_audit` and `tunnel_audit`. The markers are
-the copy committed to by the hash chain and by the customer-key encryption.
+the copy that the hash chain and the customer-key encryption cover.
 
 ---
 
 ## 13. Integration with the Control Plane
 
-- **What the Control Plane records.** At `FinalizeRecording` it stores `status`,
-  `hash_chain_head`, `content_digest` and `byte_len` write-once on the recording's
-  metadata row. It also writes them into the `recording.finalize` audit event.
-  These values are the anchor of Section 10.
-- **What readers can get today.** A reader that works through the REST API gets
-  `status`, `sizeBytes` and `hashChainHead` from `RecordingResource`. That resource
-  does not carry the content digest. The value is in the `content_digest` detail of
-  the `recording.finalize` audit event, which `audit:read` can see. An additive
-  OpenAPI change that adds `contentDigest` and `kid` to `RecordingResource` is
-  needed before every reader can anchor without audit access. It is outside this
-  document.
-- **Naming.** The container is identified by its magic. Metadata that names the
-  container SHOULD use the tag `slrec2`. The existing `format` value
-  (`asciicast-v2`) names the payload (Section 12), not the container.
-- **Customer key.** A Control Plane accepts only canonical customer keys
-  (Section 4.4), so the key it returns at `BeginRecording` is canonical, and its
-  `fingerprintSha256` equals `kid`. It SHOULD record that `kid` on the recording.
-  The description of `setRecordingCustomerKey` in the OpenAPI contract should
-  state the canonical-form requirement. That too is a separate change.
+### 13.1 What the Control Plane records
+
+At `FinalizeRecording`, the Control Plane stores the following write-once on the
+recording's metadata row:
+
+- `status`;
+- `hash_chain_head`;
+- `content_digest`;
+- `byte_len`;
+- `object_version_id`.
+
+It also writes them into the `recording.finalize` audit event. At `BeginRecording`
+it records the `kid` of the key it returned (4.4). These values are the anchor of
+Section 10.
+
+### 13.2 What readers get
+
+A 1.0 Control Plane MUST serve every field of the 10.1 table in
+`RecordingResource`:
+
+- `containerFormat` is `slrec2` for every recording written in this container.
+- The existing `format` value (`asciicast-v2`) keeps naming the payload
+  (Section 12), not the container.
+
+`contentDigest`, `objectVersionId`, `kid` and `containerFormat` are added to that
+resource by a companion OpenAPI change that is outside this document. Until a
+Control Plane serves them, no Dashboard read can reach `ANCHORED`. The digest is
+also in the `content_digest` detail of the `recording.finalize` audit event, which
+`audit:read` can see.
+
+The Control Plane does not issue replay or export URLs for recordings whose status
+is `recording` or `failed`.
+
+### 13.3 Record sources and exports
+
+`ANCHORED` is only as strong as the source of the record. A reader MUST report which
+source it used:
+
+| Source | Strength |
+|---|---|
+| `control-plane` | Fetched from the Control Plane API over its authenticated channel. This is the full anchor. |
+| `audit-event` | Taken from a `recording.finalize` audit event the reader fetched from the Control Plane, or verified against the audit hash chain. |
+| `operator-supplied` | Values or a file the operator handed to the tool. The anchor is exactly as strong as the operator's trust in where they got them. |
+
+A reader MUST NOT pick up a record file it found next to the object and use it as an
+anchor unless the operator named that file. A forger who can deliver the object can
+deliver a matching record file too.
+
+**Exports.** A tool that exports a recording for offline review MUST deliver the
+Control Plane record alongside the object, as a JSON file named
+`<object name>.record.json`:
+
+```json
+{
+  "schema": "sessionlayer.recording.record/v1",
+  "id": "<recording id>",
+  "status": "finalized | truncated | failed",
+  "sizeBytes": 0,
+  "contentDigest": "sha256:<64 hex>",
+  "hashChainHead": "sha256:<64 hex>",
+  "kid": "<64 hex>",
+  "containerFormat": "slrec2",
+  "objectVersionId": "<version id or empty>",
+  "fetchedFrom": "<Control Plane base URL>",
+  "fetchedAt": "<RFC 3339 timestamp>",
+  "finalizeAuditEvent": { "...": "the recording.finalize audit event, with seq, prevHash and recordHash when the exporter may see them" }
+}
+```
+
+An offline reader uses such a file as `operator-supplied` when the operator names
+it, and as `audit-event` when it has verified `finalizeAuditEvent` against an audit
+chain head obtained from the Control Plane.
 
 ---
 
 ## 14. Versioning and compatibility
 
-- **No negotiation.** SLREC2 is a stored format, not a runtime protocol. Writers
-  and readers never negotiate. A reader dispatches on the magic. The `major.minor`
-  N-1 window of `VERSIONING.md` does not apply.
-- **SLREC1 is unsupported.** `SLREC1` is the pre-1.0 format. No installation holds
-  SLREC1 objects that need to be read. A 1.0 reader MUST reject SLREC1 as
-  `unsupported_format`, and SHOULD say that it is the pre-1.0 format. A 1.0 writer
-  MUST NOT write it.
-- **Freeze.** Once a released Gateway writes SLREC2, the following MUST NOT change
-  for objects with magic `"SLREC2"`, `alg = 0x01` and `flags = 0x00`:
-  - any byte layout;
-  - any cryptographic parameter or label;
-  - any limit in Section 3;
-  - any reader rule in Section 10.
+### 14.1 General
 
-  A change of that kind takes a new magic (`"SLREC3"`, and so on). A magic is never
-  reused with a different meaning.
-- **Extension inside SLREC2.** A revision of this document may assign a new `alg`
-  value (with its own key block after offset 44) or a `flags` bit. Readers that
-  predate the revision reject such objects as `unsupported_alg` or
-  `unsupported_flags`, which is the intended failure. The common header (offsets
-  0-43) never changes, so those readers can still report the `kid` and the required
-  upgrade. Before any Gateway writes a new codepoint, the readers that must open
-  those objects need to support it.
-- **Reader retention.** Recordings outlive releases. A reader release (the
-  Dashboard, or the export decryptor) MUST keep reading SLREC2, in every `alg` and
-  `flags` combination it ever supported, for as long as any SLREC2 object can still
-  be within retention. Dropping support is a breaking change to every archive.
-- **Payload evolution.** The payload changes additively under the rules of Section
-  12 (R3, R7, 12.3) without a container change. A payload change that existing
-  readers would misinterpret, as opposed to ignore, needs a new payload `version`
-  and, with it, a new magic.
+- **No negotiation.** SLREC2 is a stored format, not a runtime protocol. Writers
+  and readers never negotiate; a reader dispatches on the magic. The `major.minor`
+  N-1 window of `VERSIONING.md` does not apply.
+- **SLREC1 is unsupported.** `SLREC1` is the pre-1.0 format, and no installation
+  holds SLREC1 objects that need to be read.
+  - A 1.0 reader MUST reject SLREC1 as `unsupported_format`, and SHOULD say that it
+    is the pre-1.0 format.
+  - A 1.0 writer MUST NOT write it.
+- **Reader retention.** Recordings outlive releases.
+  - A reader release, whether the Dashboard or the export decryptor, MUST keep
+    reading SLREC2, in every `alg` and `flags` combination it ever supported, for
+    as long as any SLREC2 object can still be within retention.
+  - Dropping support is a breaking change to every archive.
+
+### 14.2 The container profile (frozen)
+
+Once a released Gateway writes SLREC2, nothing in the container profile may change
+for objects with magic `"SLREC2"`, `alg = 0x01` and `flags = 0x00`. The container
+profile is:
+
+- Sections 3 to 8;
+- the structure checks of Section 10 (10.3 steps 1 to 5, and 10.4);
+- the structure verdicts of 10.2;
+- the codes of Section 11.
+
+A change of that kind takes a new magic (`"SLREC3"`, and so on). A magic is never
+reused with a different meaning.
+
+A revision of this document may assign a new `alg` value, with its own key block
+after offset 44, or a `flags` bit.
+
+- Readers that predate the revision reject such objects as `unsupported_alg` or
+  `unsupported_flags`, which is the intended failure.
+- The common header (offsets 0 to 43) never changes, so those readers can still
+  report the `kid` and the upgrade they need.
+- Before any Gateway writes a new codepoint, the readers that must open those
+  objects need to support it.
+
+### 14.3 The anchor profile (additive)
+
+The anchor profile is `slrec2-anchor/1`. It covers how a reader decides
+authenticity and presents it:
+
+- 10.1;
+- the authenticity verdicts of 10.2;
+- 10.3 steps 0 and 6;
+- 10.5 to 10.8;
+- Section 13.
+
+A revision of this document may extend the anchor profile without a new magic,
+under these rules:
+
+- **It may add authenticity verdicts** for objects that the current profile
+  reports as `UNANCHORED`, `NO_ANCHOR` or `INCOMPLETE`.
+  - For example, `PREFIX_ANCHORED`, based on a digest of the header that the
+    Control Plane records before any data flows. That would tie an INCOMPLETE
+    prefix to the genuine writer.
+- **It may add record fields, record sources and `MISMATCH` conditions.**
+- **It MUST NOT weaken a verdict.**
+  - An object that a reader of an earlier revision reports as `MISMATCH` or
+    `INVALID` MUST NOT become `ANCHORED`.
+  - An existing verdict MUST NOT change its meaning.
+- **Readers report their revision.** A reader SHOULD report the anchor-profile
+  revision it implements.
+
+### 14.4 Payload evolution
+
+The payload changes additively under the rules of Section 12 (R3, R7, 12.3),
+without a container change. A payload change that existing readers would
+misinterpret, rather than ignore, needs a new payload `version` and, with it, a new
+magic.
 
 ---
 
@@ -1112,80 +1495,117 @@ the copy committed to by the hash chain and by the customer-key encryption.
 
 ### 15.1 Adversaries
 
-The following adversaries are considered:
-
 - **Storage or transport adversary.** It can read, delete, truncate, reorder or
   rewrite object bytes at rest or in transit. WORM storage limits this, but it
   cannot rule out a new object version or a misconfigured bucket.
-- **Public-key holder.** It knows the customer public key, which is not secret, and
-  can submit objects to readers.
+- **Public-key holder.** It knows every customer public key, which are not secret.
+  It chooses its own ephemeral keys, and it can deliver objects and record files
+  to readers.
 - **Malicious writer.** A compromised Gateway already sees the plaintext of the
-  sessions it brokers. It can be prevented only from making readers disagree about
+  sessions it brokers. It can be stopped only from making readers disagree about
   what it wrote.
-- **Customer-key holder.** It can decrypt everything sealed to its key and can
+- **Recorded user.** An authenticated SSH user can drive the writer's resource
+  paths, for example by producing enough output to fill the spool.
+- **Customer-key holder.** It can open everything sealed to its key and can
   re-encrypt anything. It is trusted for confidentiality, not for authenticity.
-- **Control Plane compromise.** The Control Plane holds the anchors but not the
-  keys.
+- **Control Plane compromise, or a holder of `recording:key-manage`.** It holds
+  the anchors, or can change the customer key. It does not hold the private key.
 
 ### 15.2 Threat table
 
 | Threat | Adversary | Mechanism | Reader outcome | Residual risk |
 |---|---|---|---|---|
-| **Tail truncation** at a frame boundary | storage | Only a holder of the data key (the writer, or the customer-key holder) can produce a FINAL frame, and it must be last | `INCOMPLETE(missing_final)`; with a record, `MISMATCH(byte_len)` | Without a record, the prefix is authentic relative to its own header only |
+| **Tail truncation** at a frame boundary | storage | Only a holder of the data key (the writer, or the customer-key holder) can produce a FINAL frame, and it must be last | `INCOMPLETE(missing_final)`; with a record, `MISMATCH(byte_len)` | Without a record, nothing proves who wrote the prefix (next row) |
 | **Truncation inside a frame** | storage | The partial frame cannot authenticate | `INCOMPLETE(partial_frame)`; with a record, `MISMATCH` | As above |
-| **Writer-side truncation** (budget, capture failure) | none (an operational event) | Authenticated `status = TRUNCATED`, and the record says `truncated` | `TRUNCATED`, `ANCHORED` | Session activity after the stop is not recorded. That is visible, not silent. |
-| **Reordering, duplication, deletion or skipped index** of frames | storage | `index` is in both the nonce and the AAD (7.3) | `frame_auth_failed` at the first displaced frame | None |
-| **Splicing** frames from another object | storage | Each object has its own `data_key` | `frame_auth_failed` | None |
-| **Forging or stripping the final flag** | storage | `type` is in the nonce and AAD, and lengths are bounded per type | `frame_auth_failed` or `malformed_frame`; `trailing_data` after a FINAL | None |
-| **Header tampering or downgrade**: flags, `frame_pt_max`, `kid`, `eph_pub`, `wrap_nonce` | storage | `wrap_aad` covers `header[0..125)`. `kid` and `eph_pub` are also in the KEK info. | `header_auth_failed`. An unknown `alg` or non-zero `flags` is rejected earlier as `unsupported_*`. | None |
-| **Forgery with the public key**: a well-formed object that decrypts cleanly | public-key holder | None in the format. ECIES has no sender authentication. The anchor is the Control Plane's write-once, audit-chained `content_digest`. | With a record, `MISMATCH(content_digest)` (or `byte_len`). Without one, structurally valid but `UNANCHORED`. | Offline holders without the record cannot tell a forgery from a genuine object. Section 10.5 forbids calling it verified. |
-| **Substitution or replay** of another genuine recording | storage | The digest is per recording | `MISMATCH(content_digest)` | None with a record |
-| **Key mix-up**: wrong customer key, rotation | operational | `kid` selects the key before any cryptography. `kid` is bound into the KEK info and the wrap AAD. | `unknown_key`. An edited `kid` gives `header_auth_failed`. | None |
-| **Multi-key ambiguity** (AES-GCM is not key-committing) | malicious writer | Exactly one key per object (10.4); no trial decryption | One deterministic result per reader | See 15.3 |
-| **Nonce reuse** | writer bug | Nonce derived from `(index, type)`, each used once (W4, W5). Fresh `data_key` per object. The KEK is single-use. | n/a (writer property). Bound in 7.7. | A CSPRNG failure (15.4) |
-| **Invalid-curve input** against the reader's private key | public-key holder | Partial public-key validation of `eph_pub` (6.1); uncompressed form only; cofactor 1 | `malformed_header` | None |
-| **Reader resource exhaustion** | public-key holder | `ct_len` bounded per type before allocation; `MAX_OBJECT_LEN`; digest checked before decryption | `malformed_frame`, `limit_exceeded`, `MISMATCH` | Payload parsing limits are local (10.7) |
-| **Escape-sequence injection on replay** | the node's user, SFTP or forwarding client | Out of scope of the container: recorded `"o"` text is untrusted terminal output, and marker strings are client-supplied | n/a | 15.6 |
+| **Forged INCOMPLETE object** presented as a damaged genuine recording | public-key holder | None in the format: a forger seals its own content and cuts the object | `INCOMPLETE` with `UNANCHORED`, labelled **not authenticated** (10.5) | Offline holders without a record cannot tell it from a genuine object cut in storage. A future `PREFIX_ANCHORED` (14.3) would close this. |
+| **Writer-side truncation** (budget, spool, capture or sink failure) | operational, or recorded user | Authenticated `status = TRUNCATED` covering every committed frame; flush before stopping (9.3); the record says `truncated` | `TRUNCATED`, `ANCHORED` | Activity after the stop is not recorded. That is visible, not silent. |
+| **Spool exhaustion** to destroy recordings | recorded user | Aggregate cap, guaranteed share and FINAL reservation at admission; capacity granted before sealing; restore on error (9.7, W8, W10) | Other sessions: `TRUNCATED` at worst, never lost. New sessions: refused. | A session can be truncated after its guaranteed share by another session's growth (9.7) |
+| **Reordering, duplication, deletion or skipped index** of frames | storage | `index` is in the nonce and the AAD (7.3) | `frame_auth_failed` at the first displaced frame | None |
+| **Splicing** frames from another object | storage | Each object has its own data key | `frame_auth_failed` | None |
+| **Forging or stripping the final flag** | storage | `type` is in the nonce and the AAD; lengths are bounded per type | `frame_auth_failed` or `malformed_frame`; `trailing_data` after a FINAL frame | None |
+| **Header tampering or downgrade**: flags, `frame_pt_max`, `kid`, `enc` | storage | The HPKE `info` commits to `header[0..113)`; `kem_context` binds `enc` and `pkR` | `header_auth_failed`. Unknown `alg` or non-zero `flags` are rejected earlier as `unsupported_*`. | None |
+| **Point-encoding tricks**: hybrid prefix, negated `enc`, a coordinate ≥ `p` | public-key holder | Explicit prefix and range checks (5.2); `enc` bytes in `kem_context` and `info` | `malformed_header`, or `header_auth_failed` for a negated point | None |
+| **Forgery with the public key**: a well-formed object that decrypts cleanly | public-key holder | None in the format; HPKE base mode has no sender authentication. The anchor is the Control Plane's write-once, audit-chained `contentDigest`. | With a record: `MISMATCH(content_digest)` or `MISMATCH(byte_len)`. Without one: structurally valid, `UNANCHORED`, labelled not authenticated. | Offline holders without a trustworthy record cannot tell a forgery from a genuine object (13.3) |
+| **Substitution, replay or misfiling** of another genuine recording | storage, or writer bug | The digest is per recording; the payload carries the recording ID (R3) | `MISMATCH(content_digest)` or `MISMATCH(recording_id)` | None with a record |
+| **Key mix-up**: wrong customer key, rotation | operational | `kid` selects the key before any cryptography; `info` commits to `kid` | `unknown_key`. An edited `kid` gives `header_auth_failed`. | None |
+| **Multi-key object**: one object that opens under two customer keys | public-key holder, or malicious writer | Exactly one key per object, selected by `kid`; no trial decryption (10.4); vector `kid-dual-wrap` | One deterministic result per conforming reader | See 15.3 |
+| **Key redirection**: future recordings sealed to a key the attacker holds | Control Plane compromise, or a `recording:key-manage` holder | The key change is audited with its fingerprint, and rotation requires the current fingerprint; the Control Plane records `kid` per recording | Readers of affected recordings get `unknown_key`, and the record's `kid` shows the foreign key | Detection only, after the fact: operators MUST alert on customer-key changes (15.8) |
+| **Nonce reuse** | writer bug, RNG failure | Nonce from `(index, type)`, each sealed once (W4); data key from the hedge (6.2); one HPKE message per context | n/a (writer property); bound in 7.7 | A CSPRNG that is predictable *and* a `hedge_secret` that is known (15.4) |
+| **Invalid-curve input** against the reader's private key | public-key holder | Partial public-key validation of `enc` (5.2, [RFC9180] Section 7.1.4); cofactor 1 | `malformed_header` | None |
+| **Reader resource exhaustion** | public-key holder | `ct_len` bounded per type before allocation; full-frame rule and `FRAME_PT_MAX_MIN` (7.2); `MAX_OBJECT_LEN` counted while streaming; digest checked before decryption (10.3) | `malformed_frame`, `limit_exceeded`, `MISMATCH` | Payload parsing limits are local (10.8) |
+| **Escape-sequence injection on replay** | the node's user, an SFTP or forwarding client | Out of scope for the container: recorded `"o"` text is untrusted terminal output, and marker strings are client-supplied | n/a | 15.6 |
 
 ### 15.3 Key commitment
 
 [RFC9180] Section 9.5 notes that "HPKE uses AEAD schemes that are not
 key-committing", which enables partitioning-oracle attacks [LGR20]. The same is true
-of AES-GCM here.
+of the AES-GCM frames here.
 
-A party that knows two keys can build an AES-GCM ciphertext that authenticates
-under both. A malicious writer knows every KEK it derives and every data key it
-draws, and it already chooses the plaintext. What commitment would add is narrower:
-it would stop one object from opening to different content for holders of different
-customer keys. That happens only if a reader tries more than one key. SLREC2 rules
-it out by having readers select exactly one key by `kid` and never trial-decrypt
-(10.4).
+**A public-key holder can build an ambiguous object.**
 
-`kid` is in the wrap AAD and in the KEK info. A reader holding key B therefore
-rejects an object labelled for key A (`unknown_key`), and an object relabelled with
-B's `kid` fails the unwrap (`header_auth_failed`).
+- It needs only the public keys `pkA` and `pkB` and an ephemeral key of its own.
+- From those it derives the HPKE key schedule a holder of A computes, and the one
+  a holder of B would compute if it ignored `kid`.
+- It builds a `wrapped_key` that opens under both, to two different data keys.
+- It builds DATA frames that decrypt under both data keys, to different content.
+
+**The FINAL frame limits the damage in practice.** The trailer has no free bits:
+status, `pt_len`, `chain_count` and `chain_head` are all fixed by the reader's
+checks. An honest FINAL frame under one data key opens under another with
+probability 2^-128. A FINAL frame forced to open under both must give up 16 trailer
+bytes, and then fails the trailer checks under at least one key. Ambiguity
+therefore survives only in INCOMPLETE objects, and only for readers that try more
+than one key.
+
+**Key selection by `kid` removes the case.** Readers select exactly one key and
+never trial-decrypt (10.4).
+
+- The vector `kid-dual-wrap` makes a reader that breaks this rule fail
+  conformance.
+- `info` commits to `kid`. A holder of B therefore rejects an object labelled for
+  A (`unknown_key`), and an object relabelled with B's `kid` fails to open
+  (`header_auth_failed`).
 
 This version defines no commitment value.
 
 ### 15.4 Randomness
 
-Confidentiality rests on the CSPRNG behind `data_key`, the ephemeral scalar and
-`wrap_nonce`. A repeated `data_key` across two objects repeats every frame nonce
-under that key. A repeated ephemeral key with the same recipient repeats the KEK.
-The format cannot detect either, which is why W1 requires a CSPRNG.
+Without the hedge, confidentiality rests entirely on the CSPRNG.
+
+- **A repeated data key** across two objects repeats every frame nonce under that
+  key. The XOR of two ciphertexts and one known plaintext then reveal the other
+  plaintext, with no key at all.
+- **A predictable ephemeral key** lets anyone who knows the public key compute the
+  data key.
+
+**What the hedge of 6.2 ([RFC8937]) changes:**
+
+- `tag2` contains the recording ID and a per-process counter. A CSPRNG that
+  repeats its output (a cloned VM, or a forked process) still yields distinct
+  data keys and ephemeral keys.
+- `hedge_secret` keeps those values secret even when the CSPRNG output is
+  predictable, provided the secret itself was not generated from that same
+  broken source. [RFC8937] Section 3 derives it from a long-term private key for
+  this reason.
+- A CSPRNG that reports an error stops the recording before any byte is written
+  (W1).
 
 ### 15.5 Long-term confidentiality
 
-Objects are kept for years, and P-256 ECDH is not secure against a
-cryptographically relevant quantum computer. An adversary who copies objects today
-could recover data keys later from `eph_pub` and the customer public key. AES-256
-and SHA-256 keep adequate margins.
+Objects are kept for years, and P-256 ECDH is not secure against a cryptographically
+relevant quantum computer. An adversary who copies objects today could open their
+data keys later from `enc` and the customer public key. AES-256 and SHA-256 keep
+adequate margins.
 
-The migration path is a new `alg` with a hybrid or post-quantum key block
-(Section 14). Readers must gain support before any Gateway writes it. Losing the
-customer private key exposes every recording sealed to it, because there is no
-forward secrecy with respect to the recipient key. Rotation limits the exposure to
-the recordings sealed under the old key.
+- **Objects already written.** Objects are WORM and are never re-wrapped, so an
+  object written under `alg = 0x01` stays exposed in this way for its whole
+  retention.
+- **The migration path.** It is `alg = 0x02` (Section 5.3): HPKE with a hybrid
+  post-quantum KEM. Readers must gain support before any Gateway writes it.
+- **No forward secrecy for the recipient key.** Losing the customer private key
+  exposes every recording sealed to it, because there is no forward secrecy with
+  respect to the recipient key. Rotation limits the exposure to the recordings
+  sealed under the old key.
 
 ### 15.6 Replaying untrusted content
 
@@ -1195,27 +1615,42 @@ writing the clipboard, reporting the cursor position. Marker strings (`path`,
 `target`) are chosen by clients.
 
 - Players MUST render recorded output inside a terminal emulator that does not pass
-  control sequences to the viewer's own terminal, or to the host system.
+  control sequences to the viewer's own terminal or to the host system.
 - Command-line tools that print recorded text to a terminal SHOULD neutralise
   control characters, or require an explicit option to emit them raw.
-- Marker strings MUST be escaped for the context they are displayed in.
+- Marker strings MUST be escaped for the context in which they are displayed.
 
 ### 15.7 Metadata
 
-The object's length tracks the payload's length, and therefore the volume of
-session activity. The format does not pad. Anyone who can list the object store, and
-the Control Plane (`byte_len`), learns approximate session volume. The writer seals
-frames when its buffer fills rather than on a timer, so frame boundaries reveal no
-timing. A future writer that flushes on a timer would reveal activity timing to an
-observer of its upload stream.
+- **Size.** The object's length tracks the payload's length, and therefore the
+  volume of session activity. The format does not pad. Anyone who can list the
+  object store, and the Control Plane (`byte_len`), learns approximate session
+  volume.
+- **Timing.** Frames are full except the last (7.2), so frame boundaries reveal
+  no timing.
 
-### 15.8 Control Plane trust
+### 15.8 Control Plane trust and key changes
 
-The anchor is only as trustworthy as the Control Plane that serves it. The
-recording row is write-once, and the finalize event is in the audit hash chain, so
-changing an anchor after the fact requires rewriting the audit chain. A compromised
-Control Plane that serves readers a forged digest at read time is outside what the
-container can defend against.
+**The anchor.** The anchor is only as trustworthy as the Control Plane that
+serves it.
+
+- The recording row is write-once, and the finalize event is in the audit hash
+  chain, so changing an anchor after the fact means rewriting the audit chain.
+- A compromised Control Plane that serves a forged digest at read time is outside
+  what the container can defend against.
+
+**The customer key.** A compromised Control Plane, or anyone holding
+`recording:key-manage`, can also replace the customer key. Every recording sealed
+from then on can be opened by the replacement key's holder, and not by the
+customer.
+
+- The replacement is visible: it is audited with the new fingerprint, rotation
+  requires the current fingerprint, and the Control Plane records the `kid` of
+  every recording.
+- Operators MUST alert on every customer-key change.
+- The Gateway SHOULD log the `kid` of every recording it writes.
+- Tooling SHOULD warn when a recording's `kid` differs from the fingerprint the
+  operator expects.
 
 ---
 
@@ -1223,9 +1658,11 @@ container can defend against.
 
 The vectors pin the format across the three readers (the Gateway's own reader, the
 Dashboard and the export decryptor) and the writer. They are **generated, never
-hand-authored**: a subtly wrong vector is a worse oracle than none. The Gateway's
-writer generates them, with randomness injected through a test-only constructor.
-Mutations and key-holder re-encryptions are applied afterwards by the generator.
+hand-authored**: a subtly wrong vector is a worse oracle than none.
+
+- The Gateway's writer generates them, with randomness injected through a
+  test-only constructor.
+- The generator applies the mutations and key-holder re-encryptions afterwards.
 
 ### 16.1 Files
 
@@ -1233,6 +1670,9 @@ Mutations and key-holder re-encryptions are applied afterwards by the generator.
 contracts/recording/vectors/slrec2-vectors.json     the manifest
 contracts/recording/vectors/objects/<name>.slrec    large objects, referenced by path
 ```
+
+The HPKE conformance of 6.5 uses the [HPKE-TV] file, which is not copied into
+this repository.
 
 ### 16.2 Manifest format
 
@@ -1253,7 +1693,7 @@ The manifest is a JSON object [RFC8259]:
   "vectors": [
     {
       "name": "<unique, stable>",
-      "group": "positive | header | key | frame | incomplete | trailer | anchor | encoding",
+      "group": "positive | hpke | header | key | frame | incomplete | trailer | anchor | encoding | writer",
       "description": "<what it exercises>",
       "reader_keys": ["<key name>", "..."],
       "object_b64": "<base64 of the object, for objects of 64 KiB or less>",
@@ -1267,60 +1707,69 @@ The manifest is a JSON object [RFC8259]:
         "incomplete_reason": "missing_final | partial_frame",
         "error": "<Section 11 code>",
         "error_frame_index": 0,
-        "authenticity": "anchored | unanchored | mismatch",
-        "mismatch_field": "byte_len | content_digest | status | hash_chain_head",
+        "authenticity": "anchored | unanchored | no_anchor | mismatch",
+        "mismatch_field": "container_format | byte_len | content_digest | status | hash_chain_head | kid | recording_id",
+        "authenticated": false,
         "data_frames": 0,
         "pt_len": 0,
         "chain_count": 0,
         "chain_head_hex": "<64 hex>",
-        "payload_sha256_hex": "<64 hex of P, or of the authenticated prefix for incomplete>"
+        "payload_sha256_hex": "<64 hex of P, or of the decrypted prefix for incomplete>"
       }
     }
   ]
 }
 ```
 
-- Exactly one of `object_b64` and `object_file` is present.
-- `cp_record` is null or `{"status", "byte_len", "content_digest",
-  "hash_chain_head"}`, in the Control Plane's string formats.
-- `expected` members that do not apply to an outcome are omitted. For example,
-  `error` appears only with `invalid`, and `incomplete_reason` only with
-  `incomplete`.
+- **Object.** Exactly one of `object_b64` and `object_file` is present.
+- **`cp_record`.** It is null, or a `RecordingResource` subset with the 10.1 fields
+  in the Control Plane's string formats. Readers treat it as source
+  `operator-supplied`.
+- **`expected`.** Members that do not apply to an outcome are omitted. For
+  example, `error` appears only with `invalid`.
 - **`inputs`** is present for every vector whose object the writer produced
   unmodified:
 
   ```
-  {"recipient", "frame_pt_max", "budget", "eph_private_hex", "data_key_hex",
-   "wrap_nonce_hex", "records_b64": [...], "capture_failure_after_record": null | k}
+  {"recipient", "recording_id", "counter", "hedge_secret_hex", "rng_hex",
+   "frame_pt_max", "budget", "records_b64": [...],
+   "capture_failure_after_record": null | k,
+   "sink_failures": [ {"append": k, "mode": "refused | partial | unrestorable", "count": c} ]}
   ```
 
-  `records_b64` is the sequence of records pushed. `capture_failure_after_record`
-  is the 1-based count of records pushed before a capture failure is signalled.
-  The remaining records are still pushed, and are discarded (Section 9.3).
-
-  So that the object is reproducible, a vector writer packs greedily: every DATA
-  frame except the last carries exactly `frame_pt_max` bytes. When the budget
-  stops it, it seals no shorter prefix (it does not use the W3 MAY). That is the
-  writer of Section 9.4 exactly.
+  - `rng_hex` is the 32-byte `G` of 6.2.
+  - `records_b64` is the sequence of records pushed.
+  - `capture_failure_after_record` is the 1-based count of records pushed before a
+    capture failure is signalled. Later records are still pushed, and are
+    discarded.
+  - `sink_failures` makes the test sink fail the `k`-th append, `c` times in a
+    row:
+    - `refused`: the sink is left unchanged;
+    - `partial`: half the bytes are written and the restore succeeds;
+    - `unrestorable`: half the bytes are written and the restore fails.
+  - A vector writer packs greedily, which is exactly Section 9.5.
 - **`intermediates`** is present for positive vectors, to help debug a key
   schedule:
 
   ```
-  {"kid_hex", "ecdh_x_hex", "kek_info_hex", "kek_hex", "wrap_aad_hex",
-   "data_key_hex", "first_data_nonce_hex", "final_nonce_hex", "final_aad_hex"}
+  {"kid_hex", "data_key_hex", "ikm_e_hex", "sk_e_hex", "enc_hex", "info_hex",
+   "shared_secret_hex", "hpke_key_hex", "hpke_base_nonce_hex",
+   "first_data_nonce_hex", "final_nonce_hex", "final_aad_hex"}
   ```
 
 ### 16.3 Obligations
 
-- **Readers.** Every reader MUST run every vector:
+- **Readers.** Every reader MUST run every vector, with local limits disabled:
   - load the keys named in `reader_keys` into its keyring;
   - read the object with `cp_record` if it is non-null;
-  - produce the `expected` structure, authenticity, error code and
-    `error_frame_index`;
-  - for non-invalid outcomes, produce `data_frames`, `pt_len`, `chain_count`,
+  - produce the `expected` structure, authenticity, `mismatch_field`,
+    `authenticated`, error code and `error_frame_index`;
+  - for non-invalid outcomes, also produce `data_frames`, `pt_len`, `chain_count`,
     `chain_head_hex` and `payload_sha256_hex`.
-- **Writer.** The writer MUST reproduce every vector that has `inputs`, byte for
-  byte, from those inputs.
+- **HPKE.** Every reader and the writer MUST pass the [HPKE-TV] entry of 6.5.
+- **Writer.** The writer MUST reproduce, byte for byte, every vector that has
+  `inputs`, including the `writer` group, and the `intermediates` of every vector
+  that has them.
 - **Key canonicalisation.** Every component that computes `kid` (the Gateway, the
   Control Plane and readers) MUST map every `keys` entry's `public_spki_der_hex` to
   its `kid_hex`.
@@ -1335,37 +1784,49 @@ The manifest is a JSON object [RFC8259]:
 | Key | Use |
 |---|---|
 | `A` | The default recipient |
-| `B` | A second recipient, for `kid` and key mix-up cases |
+| `B` | A second recipient, for `kid`, key mix-up and dual-wrap cases |
 | `A-compressed` | Public only: key A's point in a compressed-form SPKI (59 bytes); its `kid_hex` equals A's |
 | `A-explicit-tag` | Public only: key A in a DER that a lenient parser accepts but that is not canonical (for example a long-form length), if the generator's encoder can produce one; its `kid_hex` equals A's |
+| `hpke-rfc` | The `skRm` / `pkRm` of the [HPKE-TV] entry of 6.5 |
 
-These are test keys generated for the vectors and used nowhere else.
+These are test keys, generated for the vectors and used nowhere else.
 
 ### 16.5 Cases
 
-Unless stated otherwise, a vector derives from `complete-basic`: recipient `A`,
-`frame_pt_max = 16`, a budget large enough that nothing is truncated, and
-`reader_keys = ["A"]`. "Re-sealed" means the generator re-encrypts the named frame
-with the vector's data key, the way a key holder could. The cases are listed
-by group.
+Unless stated otherwise, a vector derives from `complete-basic`:
 
-**Positive.** Every case here is produced by the writer from `inputs`, and has
+- recipient `A`, `frame_pt_max = 4 096`;
+- a budget large enough that nothing is truncated;
+- `reader_keys = ["A"]`;
+- a `cp_record` with `id` equal to the payload's recording ID.
+
+"Re-sealed" means the generator re-encrypts the named frame with the vector's data
+key, the way a key holder could.
+
+**Positive.** Every case is produced by the writer from `inputs`, and has
 `intermediates`.
 
 | Name | Construction and properties exercised | Expected |
 |---|---|---|
-| `complete-basic` | Header plus `o`, `i`, `r` and `m` events. Markers: one `file-transfer`, one `port_forward.opened`/`.closed` pair and one `x11_forward.opened`/`.closed` pair. At least 3 DATA frames. One record and one multi-byte UTF-8 character each span a frame boundary. With `cp_record`. | complete, anchored |
-| `complete-unanchored` | `complete-basic` without `cp_record` | complete, unanchored |
+| `complete-basic` | A header with `sessionlayer` members, plus `o`, `i`, `r` and `m` events: one `file-transfer` marker, one `port_forward.opened`/`.closed` pair, one `x11_forward.opened`/`.closed` pair. At least 3 DATA frames. One record and one multi-byte UTF-8 character each span a frame boundary. | complete, anchored, authenticated |
+| `complete-unanchored` | `complete-basic` without `cp_record` | complete, unanchored, not authenticated |
 | `complete-exact-multiple` | `\|P\|` is an exact multiple of `frame_pt_max`, so the last DATA frame is full | complete, anchored |
-| `complete-fpm-1` | `frame_pt_max = 1`: one byte per DATA frame | complete, anchored |
+| `complete-fpm-min` | `frame_pt_max = 4 096`, with a short last frame | complete, anchored |
 | `complete-fpm-max` | `frame_pt_max = 1 048 576`; one DATA frame of exactly 2^20 bytes (`object_file`) | complete, anchored |
-| `complete-many-frames` | `frame_pt_max = 1`; at least 65 537 DATA frames, so the index uses more than its low 16 bits (`object_file`) | complete, anchored |
-| `truncated-at-record-boundary` | The budget stops sealing where `P` ends in LF | truncated, anchored; partial record absent |
-| `truncated-mid-record` | The budget stops sealing inside a record. `chain_count` excludes the partial record; `pt_len` includes it. | truncated, anchored |
-| `truncated-zero-frames` | `budget = 243`: header and FINAL only. `pt_len = 0`, `chain_count = 0`, `chain_head = 0^32`. | truncated, anchored |
-| `truncated-capture-failure` | `capture_failure_after_record = 5` with an ample budget | truncated, anchored |
-| `ecdh-x-leading-zero` | Ephemeral key chosen so that `Z[0] = 0x00` | complete, anchored |
-| `eph-x-leading-zero` | Ephemeral key chosen so that `X(E)[0] = 0x00`; `eph_pub` is still 65 bytes | complete, anchored |
+| `complete-many-frames` | At least 257 DATA frames, so the index uses more than its low byte (`object_file`) | complete, anchored |
+| `truncated-at-record-boundary` | The budget stops sealing where `P` ends in LF | truncated, anchored |
+| `truncated-mid-record` | The budget stops inside a record, and the last DATA frame is the longest prefix that fits (W3). `chain_count` excludes the partial record; `pt_len` includes it. | truncated, anchored |
+| `truncated-zero-frames` | `budget = 231`: header and FINAL only. `pt_len = 0`, `chain_count = 0`, `chain_head = 0^32`. | truncated, anchored |
+| `truncated-capture-failure` | `capture_failure_after_record = 5`, with records 1 to 5 shorter than `frame_pt_max` in total. The flush keeps all five (9.3). | truncated, anchored; `P` = records 1 to 5 |
+| `ecdh-x-leading-zero` | `G` chosen so that the ECDH x-coordinate between `skE` and `pkA` starts with `0x00` | complete, anchored |
+| `enc-x-leading-zero` | `G` chosen so that `X(pkE)` starts with `0x00`; `enc` is still 65 bytes | complete, anchored |
+| `writer-hedge` | The same `rng_hex` with a different `counter`, and with a different `recording_id` | three objects with pairwise different data keys and `enc` |
+
+**HPKE.**
+
+| Name | Construction | Expected |
+|---|---|---|
+| `hpke-rfc-keys` | The [HPKE-TV] entry of 6.5, with its `enc`, `skRm` and `info`, and `SealBase` of the entry's `encryptions[0].pt` with an **empty** `aad`. Given as `enc_hex`, `ct_hex`, `info_hex` and `pt_hex`. | Opening through the reader's HPKE library yields `pt`. `shared_secret`, `key` and `base_nonce` equal the entry's. |
 
 **Header.** Each case is a mutation of `complete-basic`, or the named bytes.
 
@@ -1375,13 +1836,15 @@ by group.
 | `magic-slrec1` | A pre-1.0 SLREC1 object | invalid `unsupported_format` |
 | `magic-other` | First six bytes `SLREC3` | invalid `unsupported_format` |
 | `alg-00`, `alg-02`, `alg-ff` | Byte 6 set to that value | invalid `unsupported_alg` |
-| `flags-01`, `flags-80` | Byte 7 set to that value. The check precedes the unwrap. | invalid `unsupported_flags` |
-| `fpm-0`, `fpm-over` | `frame_pt_max` set to 0, or to 1 048 577 | invalid `malformed_header` |
-| `header-short` | First 172 bytes only | invalid `malformed_header` |
-| `eph-len-64` | `eph_len` set to 64 | invalid `malformed_header` |
-| `eph-compressed-prefix` | `eph_pub[0]` set to `0x02` | invalid `malformed_header` |
-| `eph-off-curve` | One bit of `X(E)` flipped | invalid `malformed_header` |
-| `eph-zero-point` | `eph_pub` = `04 \|\| 0^64` | invalid `malformed_header` |
+| `flags-01`, `flags-80` | Byte 7 set to that value. The check precedes the open. | invalid `unsupported_flags` |
+| `fpm-low`, `fpm-over` | `frame_pt_max` set to 4 095, or to 1 048 577 | invalid `malformed_header` |
+| `header-short` | First 160 bytes only | invalid `malformed_header` |
+| `enc-len-64` | `enc_len` set to 64 | invalid `malformed_header` |
+| `enc-compressed-prefix` | `enc[0]` set to `0x02` | invalid `malformed_header` |
+| `eph-hybrid-prefix` | Generator-sealed over `enc` = `06` or `07` (by Y's parity) `\|\| X \|\| Y`: `kem_context` and `info` use those exact bytes, so a reader that skips the prefix check opens it | invalid `malformed_header` |
+| `eph-x-plus-p` | `enc` = `04 \|\| I2OSP(p, 32) \|\| Y0`, where `(0, Y0)` is a point on P-256: the x-coordinate 0 written as `0 + p` | invalid `malformed_header` |
+| `enc-off-curve` | One bit of `X(pkE)` flipped | invalid `malformed_header` |
+| `enc-zero-point` | `enc` = `04 \|\| 0^64` | invalid `malformed_header` |
 | `wrap-len-47` | `wrap_len` set to 47 | invalid `malformed_header` |
 
 **Key.**
@@ -1390,10 +1853,11 @@ by group.
 |---|---|---|
 | `kid-unknown` | `complete-basic` with `reader_keys = ["B"]`. The reader MUST NOT perform an ECDH. | invalid `unknown_key` |
 | `kid-relabelled` | `kid` replaced with B's; `reader_keys = ["B"]` | invalid `header_auth_failed` |
-| `fpm-in-range-edited` | `frame_pt_max` changed from 16 to 17 | invalid `header_auth_failed` |
-| `wrap-nonce-flipped` | One bit of `wrap_nonce` flipped | invalid `header_auth_failed` |
+| `kid-dual-wrap` | Built from `pkA` and `pkB` only. The header is labelled `kid = A`, and the `wrapped_key` opens under A's HPKE context and under the context a B-holder ignoring `kid` would derive, to different data keys. DATA frame 0 decrypts under both; the FINAL frame is valid under A's data key. | `reader_keys = ["B"]`: invalid `unknown_key`. `reader_keys = ["A", "B"]`: identical to `["A"]` (complete, unanchored). |
+| `fpm-in-range-edited` | `frame_pt_max` changed from 4 096 to 4 097 | invalid `header_auth_failed` |
 | `wrapped-key-flipped` | One bit of `wrapped_key` flipped | invalid `header_auth_failed` |
-| `eph-substituted` | `eph_pub` replaced by a different valid point | invalid `header_auth_failed` |
+| `eph-substituted` | `enc` replaced by a different valid point | invalid `header_auth_failed` |
+| `eph-negated` | `enc` replaced by `04 \|\| X \|\| (p − Y)`, which gives the same ECDH x-coordinate | invalid `header_auth_failed` |
 
 **Frame.**
 
@@ -1404,28 +1868,31 @@ by group.
 | `frames-swapped` | Frames 0 and 1 exchanged | invalid `frame_auth_failed`, index 0 |
 | `frame-duplicated` | Frame 1 repeated after itself | invalid `frame_auth_failed`, index 2 |
 | `frame-deleted` | Frame 1 removed | invalid `frame_auth_failed`, index 1 |
-| `index-skipped` | FINAL re-sealed at index `n + 1`, as the SLREC1 writer's lost-index defect would | invalid `frame_auth_failed`, index `n` |
+| `index-skipped` | FINAL re-sealed at index `n + 1`, as the SLREC1 writer's lost-index defect would produce | invalid `frame_auth_failed`, index `n` |
 | `frame-from-other-object` | Frame 1 replaced by frame 1 of another object sealed to A | invalid `frame_auth_failed`, index 1 |
-| `type-data-to-final-same-size` | `frame_pt_max = 64` and a 49-byte DATA frame 0, whose type is set to `0x01` | invalid `frame_auth_failed`, index 0 |
-| `type-final-to-data-same-size` | Same object; the FINAL type set to `0x00` | invalid `frame_auth_failed`, index `n` |
-| `type-data-to-final-size` | The type of frame 0 set to `0x01` (`ct_len` 32, not 65) | invalid `malformed_frame`, index 0 |
+| `data-short-not-last` | Frame 0 re-sealed with `frame_pt_max - 1` bytes, followed by the original frame 1 | invalid `malformed_frame`, index 1 |
+| `type-data-to-final-same-size` | An object whose only DATA frame carries 49 bytes; that frame's type set to `0x01` | invalid `frame_auth_failed`, index 0 |
+| `type-final-to-data-after-short` | The same object; the FINAL type set to `0x00`, which follows a short DATA frame | invalid `malformed_frame`, index 1 |
+| `type-data-to-final-size` | The type of frame 0 set to `0x01` (`ct_len` 4 112, not 65) | invalid `malformed_frame`, index 0 |
 | `type-unknown` | The type of frame 0 set to `0x02` | invalid `malformed_frame`, index 0 |
-| `data-empty` | A DATA frame 0 re-sealed with an empty plaintext (`ct_len = 16`) | invalid `malformed_frame`, index 0 |
+| `data-empty` | DATA frame 0 re-sealed with an empty plaintext (`ct_len = 16`) | invalid `malformed_frame`, index 0 |
 | `data-ct-len-over` | `ct_len` of frame 0 set to `frame_pt_max + 17` | invalid `malformed_frame`, index 0 |
 | `data-ct-len-huge` | `ct_len` of frame 0 set to `0xFFFFFFFF`. Bounds are checked before the bytes remaining. | invalid `malformed_frame`, index 0 |
 | `final-ct-len-64` | The FINAL `ct_len` set to 64 | invalid `malformed_frame`, index `n` |
 | `trailing-byte` | One `0x00` byte appended | invalid `trailing_data` |
 | `two-finals` | The FINAL frame appended again | invalid `trailing_data` |
+| `frame-nonces` | A table of `(index, type)` with the expected `nonce` and `aad` bytes, for indexes 0, 255, 256, 65 536, 2^32 and 2^34 − 1 | each derivation matches |
 
 **Incomplete.**
 
 | Name | Construction | Expected |
 |---|---|---|
-| `missing-final` | FINAL frame removed | incomplete `missing_final`, unanchored |
+| `missing-final` | FINAL frame removed | incomplete `missing_final`, unanchored, not authenticated |
 | `missing-final-with-record` | `missing-final` with the `cp_record` of `complete-basic` | incomplete `missing_final`, mismatch `byte_len` |
 | `cut-in-final` | Object cut 3 bytes into the FINAL frame | incomplete `partial_frame` |
 | `cut-in-data` | Object cut 7 bytes into frame 1 | incomplete `partial_frame`; prefix = frame 0's plaintext |
-| `header-only` | First 173 bytes only | incomplete `missing_final`, `data_frames = 0` |
+| `header-only` | First 161 bytes only | incomplete `missing_final`, `data_frames = 0` |
+| `incomplete-forged` | An object built from `pkA` only, with forged content of at least two DATA frames, cut inside its last DATA frame | incomplete `partial_frame`, unanchored, **not authenticated** |
 
 **Trailer.** In each case the FINAL frame is re-sealed by the generator.
 
@@ -1442,14 +1909,29 @@ by group.
 | Name | Construction | Expected |
 |---|---|---|
 | `forged-same-length` | A new object built from A's **public** key only, with a different payload of exactly the same `\|object\|` as `complete-basic`, given `complete-basic`'s `cp_record` | complete, mismatch `content_digest` |
-| `forged-unanchored` | The same object with no `cp_record` | complete, unanchored. A valid structure does not prove authenticity. |
-| `record-byte-len` | `complete-basic` with `cp_record.byte_len` one less | complete, mismatch `byte_len` |
-| `record-status` | `complete-basic` with `cp_record.status = "truncated"` | complete, mismatch `status` |
-| `record-status-failed` | `complete-basic` with `cp_record.status = "failed"` and its true digest | complete, anchored |
-| `record-chain-head` | `complete-basic` with `cp_record.hash_chain_head` changed | complete, mismatch `hash_chain_head` |
+| `forged-unanchored` | The same object with no `cp_record` | complete, unanchored, not authenticated |
+| `record-no-digest` | `complete-basic` with a record of status `recording`, and empty `contentDigest`, `sizeBytes` and `hashChainHead` | complete, `no_anchor`, not authenticated |
+| `record-byte-len` | `cp_record.sizeBytes` one less | complete, mismatch `byte_len` |
+| `record-container-format` | `cp_record.containerFormat = "slrec3"` | complete, mismatch `container_format` |
+| `record-status` | `cp_record.status = "truncated"` | complete, mismatch `status` |
+| `record-status-failed` | `cp_record.status = "failed"`, with its true digest | complete, anchored |
+| `record-chain-head` | `cp_record.hashChainHead` changed | complete, mismatch `hash_chain_head` |
+| `record-kid` | `cp_record.kid` = B's `kid` | complete, mismatch `kid` |
+| `record-recording-id` | `cp_record.id` differs from the payload's `sessionlayer.recording_id` | complete, mismatch `recording_id` |
+| `record-payload-without-id` | A writer-produced object whose header record lacks `sessionlayer`, with its own true record | complete, mismatch `recording_id` |
 
-`limit_exceeded` has no vector, because an object over 2^38 bytes cannot be shipped.
-Each reader tests it on its own, with a length it fakes.
+`limit_exceeded` has no vector: an object over 2^38 bytes cannot be shipped. Each
+reader tests it, including the streaming byte count, with a length it fakes.
+
+**Writer.** Each case is produced from `inputs` with `sink_failures`. Every reader
+also runs it as an ordinary vector.
+
+| Name | Construction | Expected object |
+|---|---|---|
+| `writer-data-refused` | The append of DATA frame 1 refused once | truncated, covering frame 0 only; anchored |
+| `writer-data-partial` | A DATA append writes half its bytes and fails; the restore succeeds | truncated, covering every frame before it; anchored |
+| `writer-final-refused` | The FINAL append refused 3 times in a row | the FINAL frame is appended to the upload stream; complete, anchored |
+| `writer-unrestorable` | A DATA append writes half its bytes, and the restore fails | no object; the record is `failed` with empty values |
 
 **Encoding.** These run against the key-canonicalisation obligation, not the reader.
 
@@ -1469,10 +1951,21 @@ Each reader tests it on its own, with a length it fakes.
   Levels", BCP 14, RFC 2119.
 - **[RFC8174]** Leiba, B., "Ambiguity of Uppercase vs Lowercase in RFC 2119 Key
   Words", BCP 14, RFC 8174.
+- **[RFC9180]** Barnes, R., Bhargavan, K., Lipp, B. and C. Wood, "Hybrid Public Key
+  Encryption", RFC 9180. Sections cited: 4.1 (DHKEM), 5.1.1 (`SetupBaseS`,
+  `SetupBaseR`), 6.1 (single-shot API), 7.1.1 (serialization), 7.1.3
+  (`DeriveKeyPair`), 7.1.4 (validation), 7.2.1 (input lengths), 9.5 (key
+  commitment) and 9.7.5 (bad ephemeral randomness).
+- **[HPKE-TV]** "HPKE Test Vectors", the file RFC 9180 references as [TestVectors]:
+  <https://github.com/cfrg/draft-irtf-cfrg-hpke/blob/5f503c564da00b0687b3de75f1dfbdfc4079ad31/test-vectors.json>,
+  SHA-256 `61fc662f01996cd06d713dacf5e133167bd309a1f329442d53f1e21a47b3ede6`.
 - **[RFC5116]** McGrew, D., "An Interface and Algorithms for Authenticated
   Encryption", RFC 5116.
 - **[RFC5869]** Krawczyk, H. and P. Eronen, "HMAC-based Extract-and-Expand Key
   Derivation Function (HKDF)", RFC 5869.
+- **[RFC8937]** Cremers, C., Garratt, L., Smyshlyaev, S., Sullivan, N. and C. Wood,
+  "Randomness Improvements for Security Protocols", RFC 8937. Section 3: the
+  construction; Section 4: tags.
 - **[RFC5480]** Turner, S., et al., "Elliptic Curve Cryptography Subject Public Key
   Information", RFC 5480.
 - **[RFC8259]** Bray, T., Ed., "The JavaScript Object Notation (JSON) Data
@@ -1485,35 +1978,39 @@ Each reader tests it on its own, with a length it fakes.
 
 ### 17.2 Informative
 
-- **[RFC9180]** Barnes, R., et al., "Hybrid Public Key Encryption", RFC 9180. Cited
-  for the DHKEM construction (Section 4.1), public-key validation (Section 7.1.4) and
-  key commitment (Section 9.5).
+- **[HPKE-BIS]** Barnes, R., et al., "Hybrid Public Key Encryption",
+  draft-ietf-hpke-hpke-06 (work in progress). It obsoletes RFC 9180 if approved,
+  and states that it is "intended to be backwards-compatible with RFC 9180" for
+  functionality both specify. Base mode is unchanged.
+- **IANA, "Hybrid Public Key Encryption (HPKE)" registry**, KEM identifiers,
+  <https://www.iana.org/assignments/hpke/>. Source of the `0x0050` and `0x647A`
+  identifiers in 5.3.
 - **[HRRV15]** Hoang, V.T., Reyhanitabar, R., Rogaway, P. and D. Vizár, "Online
   Authenticated-Encryption and its Nonce-Reuse Misuse-Resistance", CRYPTO 2015,
   IACR ePrint 2015/189. The STREAM construction.
 - **[AEAD-LIMITS]** Günther, F., Thomson, M. and C. A. Wood, "Usage Limits on AEAD
   Algorithms", draft-irtf-cfrg-aead-limits-13 (work in progress).
 - **[LGR20]** Len, J., Grubbs, P. and T. Ristenpart, "Partitioning Oracle
-  Attacks". The reference RFC 9180 Section 9.5 cites.
+  Attacks". The reference that RFC 9180 Section 9.5 cites.
 
 ---
 
 ## Appendix A. Differences from SLREC1 (informative)
 
-SLREC1 is the pre-1.0 format. 1.0 readers reject it (Section 14). Its header is
+SLREC1 is the pre-1.0 format, and 1.0 readers reject it (Section 14). Its header is
 `"SLREC1" | alg u8 | reserved u8 | ephLen u16 | ephPub | wrapNonce(12) | wrapLen
-u16 | wrappedKey`, followed by frames of the form `ctLen u32 | ct`.
+u16 | wrappedKey`, and its frames have the form `ctLen u32 | ct`.
 
 | Area | SLREC1 | SLREC2 |
 |---|---|---|
-| Unknown `alg` / reserved byte | Not checked by every reader | Rejected as `unsupported_*` |
-| Recipient key identifier | None; readers must guess the key after a rotation | `kid` in the header, bound into the KEK info and the wrap AAD |
-| KEK info | Binds the ephemeral key only | Binds the ephemeral key and `kid` |
-| Wrap AAD | A constant label | Label and `header[0..125)` |
-| End of stream | None: a tail-truncated object decrypts cleanly | Authenticated FINAL frame with status, length and chain head |
-| Frame header | `ctLen` only, unbounded | `type` + `ct_len`, bounded per type |
+| Unknown `alg`, reserved byte | Not checked by every reader | Rejected as `unsupported_*` |
+| Recipient key identifier | None; readers must guess the key after a rotation | `kid` in the header, committed to by the HPKE `info` |
+| Key wrap | Custom ECIES: a KEK from HKDF over the ECDH output, then AES-GCM with a constant AAD | HPKE base mode [RFC9180] with a test-vector obligation; `info` commits to `header[0..113)` |
+| Writer randomness | CSPRNG only | Hedged per [RFC8937] |
+| End of stream | None: a tail-truncated object decrypts cleanly | An authenticated FINAL frame with status, length and chain head |
+| Frame header | `ctLen` only, unbounded | `type` + `ct_len`, bounded per type; full frames except the last |
 | Nonce / AAD | `0^4 \|\| u64(i)` / `u64(i)` | `0^3 \|\| u64(i) \|\| u8(type)` / `u64(i) \|\| u8(type)` |
-| Ephemeral key encoding | Any length accepted by some readers | Exactly 65 bytes, uncompressed |
-| Write failure | The index advances before the append, so a later frame lands at the wrong position and the whole object becomes unreadable | Reserve-then-seal, advance-after-append, and a TRUNCATED final frame: the object stays readable and verifiable |
-| Hash chain | Extended before sealing, so it can cover lines that were never written | Covers sealed records only |
-| Authenticity anchor | Not checked by readers | Readers MUST check `content_digest` when a record is available |
+| Ephemeral key encoding | Any length accepted by some readers | Exactly 65 bytes, uncompressed, prefix checked by the reader |
+| Write failure | The index advances before the append, so a later frame lands at the wrong position and the whole object becomes unreadable | Committed state, restore on error, FINAL frame reserved and retried, and spool admission. The object stays readable and verifiable. |
+| Hash chain | Extended before sealing, so it can cover lines that were never written | Covers committed records only |
+| Authenticity anchor | Not checked by readers | Readers report authenticated or not, checked against the record's `contentDigest` |
