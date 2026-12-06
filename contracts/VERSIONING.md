@@ -149,9 +149,10 @@ carry `x-stability-level`. The values are oasdiff's; this contract uses two:
 | `alpha` | EXPERIMENTAL | Ships and works, but may change or disappear in any minor release. The gate does not check it. |
 
 A marker may only move towards `stable`: the gate reports a stable operation or
-property that gains `alpha` as a break. Surfaces that are not part of the
-contract at all, such as the HTML pages of the browser login, are left out of
-the spec rather than marked.
+property that gains `alpha` as a break. The OIDC sign-in pages (tag
+`oidc-sign-in`) are in the spec for their paths, parameters and statuses; the
+HTML they answer with is not part of the contract (`HtmlPage`), so changing a
+page's markup is not a change to the spec.
 
 **Problem types.** Errors are RFC 9457 problem documents. `type` is
 `about:blank` unless the status code alone is ambiguous; the custom types live
