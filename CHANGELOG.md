@@ -176,7 +176,9 @@ live pin of one identity and answers with how many (`PinRevocation`):
 offboarding is an admin revoke-by-identity, and until now it took one
 `DELETE /v1/pins/{pinId}` per pin. Gated on `user:manage` and audited as
 `pin.revoke`, like the single revoke. Additive, so no `BREAKING-CHANGES.md`
-row.
+row. The description says that the batch is all or nothing and audited per pin,
+that open sessions survive a revoke (offboard by locking first, then revoking),
+and that a confusable spelling is refused.
 
 **The OIDC sign-in endpoints are in the contract.** The Control Plane served
 five routes the document did not describe: the device sign-in page and its form
