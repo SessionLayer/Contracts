@@ -25,9 +25,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Full history and tags: contracts/lint.sh diffs the protos against
-          # the `main` baseline (buf breaking), and the OpenAPI gate below
-          # diffs against the most recent release tag.
+          # Full history and tags: the OpenAPI gate below diffs against the
+          # most recent release tag. (contracts/lint.sh fetches its own
+          # buf breaking baseline, the release tag pinned in the script.)
           fetch-depth: 0
 
       - name: Set up Node 22
@@ -73,5 +73,17 @@ jobs:
           cargo run --quiet --manifest-path contracts/wire/conformance/framegen/Cargo.toml
           if ! git diff --exit-code -- contracts/wire/conformance/frames.json; then
             echo "::error::contracts/wire/conformance/frames.json does not match what framegen produces from the protos in this commit. Run 'cargo run' in contracts/wire/conformance/framegen and commit the result."
+            exit 1
+          fi
+
+      # The same obligation for the gRPC plane: ctxgen builds the signed
+      # DecisionContext golden from authz.proto, which the Control Plane (signer)
+      # and the Gateway (verifier) both check themselves against.
+      - name: Regenerate the decision-context golden
+        run: |
+          set -euo pipefail
+          cargo run --quiet --manifest-path contracts/conformance/ctxgen/Cargo.toml
+          if ! git diff --exit-code -- contracts/conformance/decision-context.json; then
+            echo "::error::contracts/conformance/decision-context.json does not match what ctxgen produces from the protos in this commit. Run 'cargo run' in contracts/conformance/ctxgen and commit the result."
             exit 1
           fi

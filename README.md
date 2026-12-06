@@ -20,8 +20,9 @@ The moved contract payload lives, unchanged, under [`contracts/`](contracts/):
 ```
 contracts/
 ├── openapi/       # REST contract (OpenAPI 3.1)
-├── proto/         # CP <-> Gateway gRPC contract (protobuf, buf-managed)
-├── wire/          # Agent<->Gateway and Gateway<->Gateway wire-protocol specs
+├── proto/         # the Control Plane's gRPC contract (protobuf, buf-managed)
+├── conformance/   # gRPC conformance vectors
+├── wire/          # Agent<->Gateway and Gateway<->Gateway wire-protocol specs + vectors
 ├── recording/     # session-recording container format (SLREC2) spec
 ├── redocly.yaml    # OpenAPI linter config
 ├── lint.sh         # buf lint + buf breaking + redocly lint, in one entrypoint
@@ -74,14 +75,16 @@ tag has been fetched.
 
 ## CI
 
-One required check, `gate`: `buf lint` + `buf breaking` (against the `main`
-baseline) + `redocly lint` over `contracts/`, via `contracts/lint.sh`. It then
-re-runs `contracts/wire/conformance/framegen` and fails if the committed golden
-frames differ from what the protos in that commit produce - the generator and its
-inputs both live here, and a stale golden is invisible to the consumers that check
-themselves against it. Last, `scripts/openapi-breaking.py` diffs the OpenAPI
-spec against the most recent release tag with a pinned, checksum-verified
-`oasdiff`, and fails on any breaking change that
-[`BREAKING-CHANGES.md`](BREAKING-CHANGES.md) does not accept. SHA-pinned
+One required check, `gate`: `buf lint` + `buf breaking` (against the release
+tag pinned in the script) + `redocly lint` over `contracts/`, via
+`contracts/lint.sh`. `scripts/openapi-breaking.py` then diffs the OpenAPI spec
+against the most recent release tag with a pinned, checksum-verified `oasdiff`,
+and fails on any breaking change that
+[`BREAKING-CHANGES.md`](BREAKING-CHANGES.md) does not accept. Last, it re-runs
+the two golden generators, `contracts/wire/conformance/framegen` and
+`contracts/conformance/ctxgen`, and fails if a committed golden differs from
+what the protos in that commit produce - each generator and its inputs live
+here, and a stale golden is invisible to the consumers that check themselves
+against it. SHA-pinned
 actions, `permissions: contents: read`. Dependabot covers GitHub Actions only -
 this repo has no runtime dependencies.
