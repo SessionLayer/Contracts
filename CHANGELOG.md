@@ -105,6 +105,13 @@ set) and `DecisionContext.identity_groups` (the Control Plane's last-known
 groups) now say what the Control Plane does with them; no field, number or type
 changed. All of this is additive, so it needs no `BREAKING-CHANGES.md` row.
 
+**Pins can be revoked by identity.** `DELETE /v1/pins?identity=` revokes every
+live pin of one identity and answers with how many (`PinRevocation`):
+offboarding is an admin revoke-by-identity, and until now it took one
+`DELETE /v1/pins/{pinId}` per pin. Gated on `user:manage` and audited as
+`pin.revoke`, like the single revoke. Additive, so no `BREAKING-CHANGES.md`
+row.
+
 **The recording container is specified.** `contracts/recording/slrec-v2.md`
 specifies SLREC2, the container in which the Gateway seals a session recording to
 the customer-held key before the recording goes to WORM storage. The bundle has
