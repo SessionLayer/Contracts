@@ -194,7 +194,12 @@ writer generated them, with randomness injected; an independent reader accepted
 every vector, and an independent writer reproduced every one that has writer
 `inputs` byte for byte. Section 16.2 now says how a case with no object (HPKE,
 nonce table, key canonicalisation, hedge tag), or with more than one object or key
-set, appears in the manifest.
+set, appears in the manifest. Section 10.3 now pins how step 6 reads the payload's
+header record: one RFC 8259 JSON text in UTF-8, so a byte-order mark, another
+encoding, `NaN` or `Infinity` leave no recording ID (`MISMATCH(recording_id)`),
+while an out-of-range number or an escaped unpaired surrogate does not, and no
+`recording_id` value stands for "not applicable". The `record-header-*` vectors
+cover each case.
 
 `VERSIONING.md` and both READMEs now list the recording container as a contract.
 It is versioned by its magic, not negotiated. A reader keeps reading a format for

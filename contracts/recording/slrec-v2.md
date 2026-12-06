@@ -1151,6 +1151,25 @@ Notes on the algorithm:
 - **Digest first.** A reader that holds the whole object and a record with a
   `contentDigest` MUST compute step 0 before it decrypts anything. A forged or
   corrupted object then costs a hash and not a decryption.
+- **The header record in step 6.** It is the bytes of `P` before the first LF. It
+  carries a recording ID only if it is one JSON text [RFC8259] in UTF-8 whose
+  top-level object has an object member `sessionlayer` with a string member
+  `recording_id`. Otherwise the recording ID is missing, and the verdict is
+  `MISMATCH(recording_id)`. In particular:
+  - a byte-order mark, bytes that are not UTF-8, or another encoding such as
+    UTF-16 (R1; [RFC8259] Section 8.1). A reader MUST NOT use the latitude of
+    [RFC8259] to ignore a byte-order mark;
+  - anything outside the [RFC8259] grammar, including `NaN`, `Infinity` and
+    `-Infinity`. A reader MUST NOT accept the extensions [RFC8259] Section 9 permits;
+  - a member name repeated in any object of the record (R3).
+
+  Numbers are checked against the grammar only. A value beyond a double's range,
+  such as `1e400`, is valid JSON, and "A JSON parser MUST accept all texts that
+  conform to the JSON grammar" ([RFC8259] Section 9). Member names and the recording
+  ID are compared after unescaping, code unit by code unit, so `\u` escapes and an
+  escaped unpaired surrogate are ordinary text. The check is skipped only when the
+  first record is incomplete; no value of `recording_id`, such as `"<n/a>"`, means
+  "not applicable". The `record-header-*` vectors pin each case.
 
 ### 10.4 Key selection
 
