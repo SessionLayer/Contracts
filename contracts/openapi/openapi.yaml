@@ -784,8 +784,14 @@ paths:
         identity is matched in the form the Control Plane names principals in
         (an email address is compared ignoring case and Unicode composition).
         Idempotent: an identity with no live pin revokes nothing and still
-        answers 200. A Lock is the immediate stop; this removes the standing
-        shortcut. Platform-RBAC gated (`user:manage`) + audited (`pin.revoke`).
+        answers 200. All of the identity's pins are revoked together or none
+        are, and each revoked pin gets its own `pin.revoke` audit entry (its id
+        and fingerprint) beside a summary entry. Sessions already open on a
+        revoked pin are not ended: a Lock is the immediate stop, so offboard
+        by locking the identity first and then revoking its pins, which also
+        keeps a login in flight from pinning a new key in between. A spelling
+        that could pass for another identity is refused (400). Platform-RBAC
+        gated (`user:manage`).
       tags:
         - auth
       parameters:
