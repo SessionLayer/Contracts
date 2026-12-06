@@ -104,6 +104,10 @@ the row and the reason. A next page starts from the previous page's head.
 Gated on an unscoped `audit:read`, like the chain fields, and audited as the new
 action `audit.verify`. Additive, so no `BREAKING-CHANGES.md` row.
 
+**A lock deny names its lock.** An `authz.decision` deny whose reason is
+`LOCKED` carries the denying lock's id as `lock_id` in its detail, so the row
+names the exact lock rather than "some lock", whichever operation created it.
+
 **Breaking changes now need a reviewed acceptance.** `scripts/openapi-breaking.py`
 diffs the spec against the last release tag with a pinned `oasdiff` and fails on
 any break that `BREAKING-CHANGES.md` does not accept, or on an acceptance that
