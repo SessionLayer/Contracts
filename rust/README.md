@@ -13,7 +13,7 @@ pinned by `contracts.lock` and diffed on every CI run - the same mechanism the
 | File | What it is |
 | --- | --- |
 | `mtls.rs` | `Tls13OnlyPinnedVerifier` - TLS 1.3 only, verifies the peer against pinned trust anchors and refuses an empty anchor set (fail closed). Plus the mTLS client/connect path. |
-| `tls.rs` | One-time process init of the `ring` crypto provider. |
+| `tls.rs` | `ring_provider()`, the *ring* crypto provider assembled from rustls's public *ring* parts (rustls 0.23.48 deprecates its own constructor), and its one-time install as the process default. Consumers compile it with `ring` and `rustls-webpki` (feature `ring`) as direct dependencies. |
 | `secret.rs` | `serde_zeroizing_string` - serde adapter for secrets that must be zeroized on drop. |
 
 This directory sits beside `contracts/`, not inside it: the Control Plane
