@@ -30,7 +30,8 @@ else (RFC 7523 as updated by RFC 10070); errors are the RFC 6749 §5.2 object
 rather than a bare status; and a non-empty `scope` is `invalid_scope`, because
 the server defines no scopes. `clientCredentials.tokenUrl` is now the real path,
 `/v1/oauth2/token`, and `/.well-known/oauth-authorization-server` serves RFC 8414
-metadata.
+metadata. Both need an `https` issuer identifier: a Control Plane without one
+serves no metadata and refuses `private_key_jwt`.
 
 **Every error is a problem document, with types a client can rely on.** `type`
 is `about:blank` unless the status is ambiguous. The two custom types,

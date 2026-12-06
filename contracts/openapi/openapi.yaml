@@ -344,11 +344,11 @@ paths:
         principal. `client_credentials` is the only grant type.
 
         The body is `application/x-www-form-urlencoded` (RFC 6749 §4.4.2).
-        Parameters this endpoint does not define are ignored (§3.2); a
-        parameter sent more than once is `invalid_request`.
+        Parameters this endpoint does not define are ignored (§3.2), and a
+        parameter it defines that is sent more than once is `invalid_request`.
+        A parameter sent with an empty value counts as omitted.
 
-        **Client authentication** uses exactly one of these methods. A request
-        that uses none, or more than one, is refused (§2.3):
+        **Client authentication** uses exactly one of these methods (§2.3):
 
         - `private_key_jwt` (RFC 7523 §2.2), preferred: `client_assertion_type`
           `urn:ietf:params:oauth:client-assertion-type:jwt-bearer` and a
@@ -358,19 +358,29 @@ paths:
           `/.well-known/oauth-authorization-server`) and nothing else, as a
           string or a one-element array (RFC 7523 §3 as updated by RFC 10070).
           `exp` is required and may be at most the configured maximum assertion
-          age away (five minutes by default); `jti` is required and single-use.
+          age away (five minutes by default). This server also requires a
+          `jti` and accepts each one once, a stricter profile than RFC 7523.
+          Send the header `typ: client-authentication+jwt`; an untyped
+          assertion is accepted. A Control Plane without an `https` issuer
+          identifier does not offer this method, and refuses an assertion as
+          `invalid_client`.
         - `client_secret_basic` (RFC 6749 §2.3.1): HTTP Basic with the
           form-urlencoded service account name and secret.
         - `client_secret_post` (RFC 6749 §2.3.1): `client_id` and
           `client_secret` in the body. Discouraged, as `client_secret` itself is.
 
-        A `client_id` parameter that does not name the client the credential
-        authenticates is `invalid_client` (RFC 7521 §4.2). This server defines no
-        scopes, so a non-empty `scope` is `invalid_scope`.
+        No client authentication is `invalid_client`. A `client_assertion` sent
+        together with Basic or a `client_secret` is `invalid_client` (RFC 7521
+        §4.2.1); Basic together with a `client_secret` in the body is
+        `invalid_request` (RFC 6749 §5.2). A `client_id` parameter that does not
+        name the client the credential authenticates is `invalid_client` (RFC
+        7521 §4.2). This server defines no scopes, so a non-empty `scope` is
+        `invalid_scope`.
 
         Errors are the RFC 6749 §5.2 JSON object, not a problem document: `400`
         for `invalid_request`, `unsupported_grant_type` and `invalid_scope`;
-        `401` with a `Basic` challenge for `invalid_client`. A rate-limited
+        `401` with a `Basic` challenge for every `invalid_client`, whichever
+        method failed. Branch on `error`, not on the status. A rate-limited
         caller gets a `429` problem document. Every response carries
         `Cache-Control: no-store`.
       tags:
@@ -411,7 +421,10 @@ paths:
           description: Client authentication failed (`invalid_client`).
           headers:
             WWW-Authenticate:
-              description: A `Basic` challenge, the one authentication scheme this endpoint accepts in a header.
+              description: >-
+                A `Basic` challenge with a `realm` (RFC 7617 §2), the one
+                authentication scheme this endpoint accepts in a header. Sent on
+                every `invalid_client`, including a failed `private_key_jwt`.
               schema:
                 type: string
           content:
@@ -432,7 +445,8 @@ paths:
         endpoint URL, the grant type, and the client-authentication methods and
         assertion algorithms it accepts. Public and unauthenticated. Served only
         when the Control Plane's issuer identifier is an `https` URL, as RFC 8414
-        requires; otherwise `404`.
+        requires; otherwise `404`, and `private_key_jwt` is not offered. The
+        issuer has no path, so this is the only location of the document.
       tags:
         - auth
       security: []
@@ -4092,8 +4106,9 @@ components:
           description: |
             Identifies the problem type; match on it together with `status`.
             `about:blank` (RFC 9457 §4.2.1) means the status code says
-            everything there is to say. It is the type of every error except
-            two kinds of `422`, which a client must be able to tell apart:
+            everything there is to say, and its `title` is the status code's
+            reason phrase. It is the type of every error except two kinds of
+            `422`, which a client must be able to tell apart:
 
             - `https://sessionlayer.github.io/problems/validation-error`: the
               request is well-formed but breaks a rule of the resource; `detail`
@@ -4272,7 +4287,7 @@ components:
           type: integer
           format: int64
           description: Token lifetime in seconds.
-      additionalProperties: false
+      additionalProperties: true
     OAuthError:
       type: object
       title: OAuth 2.0 Error Response
@@ -4298,11 +4313,12 @@ components:
       title: OAuth 2.0 Authorization Server Metadata
       description: |
         RFC 8414 metadata for the token endpoint. Ignore members you do not
-        recognise (RFC 8414 §3.2).
+        recognise (RFC 8414 §3.2). `response_types_supported` is omitted: this
+        server has no authorization endpoint, and §3.2 forbids an empty array
+        (RFC 8414 erratum 7793 describes the conflict with §2). Do not require it.
       required:
         - issuer
         - token_endpoint
-        - response_types_supported
         - grant_types_supported
         - token_endpoint_auth_methods_supported
         - token_endpoint_auth_signing_alg_values_supported
@@ -4311,17 +4327,14 @@ components:
           type: string
           format: uri
           description: >-
-            The issuer identifier, an `https` URL. A `private_key_jwt` assertion
-            must carry exactly this value as its `aud`.
+            The issuer identifier: an `https` URL with no path, query or
+            fragment, the origin this document is served from. A
+            `private_key_jwt` assertion must carry exactly this value as its
+            `aud`.
         token_endpoint:
           type: string
           format: uri
           description: The absolute URL of `POST /v1/oauth2/token`.
-        response_types_supported:
-          type: array
-          items:
-            type: string
-          description: Always empty - there is no authorization endpoint.
         grant_types_supported:
           type: array
           items:

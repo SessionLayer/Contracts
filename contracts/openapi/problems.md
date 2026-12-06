@@ -20,8 +20,8 @@ fixes it:
 ## `about:blank`
 
 `about:blank` is the RFC 9457 default type (RFC 9457 §4.2.1). It means the status
-code is the whole story, and it is the type of every error except the two kinds of
-`422` below. Examples:
+code is the whole story, and its `title` is the status code's reason phrase. It is
+the type of every error except the two kinds of `422` below. Examples:
 
 | Status | When |
 |---|---|
