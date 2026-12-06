@@ -750,7 +750,11 @@ paths:
       summary: Create an authN-shortcut pin (admin).
       description: |
         Pins a public-key fingerprint to `{identity, source-cidr, principals}`
-        with a TTL capped at the authorization TTL.
+        with a TTL capped at the authorization TTL. An unrevoked pin the
+        identity already holds for the key, an auto pin included, is reissued
+        with these terms and becomes an admin pin. A revoked pin is never
+        reinstated: after a revoke this creates a new pin with a new `id`. A key
+        registered as a break-glass credential is refused (400).
         Source IP is a deny-only reducer. Platform-RBAC gated (`user:manage`) +
         audited.
       tags:
@@ -4992,8 +4996,10 @@ components:
             hold in that connection. An auto pin is bound to the login's source
             address (a /32, or a /64 for IPv6), carries the decision's allowed
             logins as its principals, and expires no later than the decision's
-            grant. A later login with the same key reissues it. Revoke an auto
-            pin like any other.
+            grant. A later login with the same key reissues it while it is
+            unrevoked. Revoke an auto pin like any other. A revoked pin is never
+            reinstated: it stays revoked, and a later login creates a new pin
+            with a new `id`.
       additionalProperties: false
     PinList:
       type: object
