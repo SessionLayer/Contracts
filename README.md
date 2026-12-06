@@ -3,7 +3,8 @@
 The single, independently-versioned home for every contract that crosses a
 component boundary in [SessionLayer](https://github.com/SessionLayer): the
 CP↔Gateway gRPC contract, the Agent↔Gateway and Gateway↔Gateway wire
-protocols, and the Control Plane's OpenAPI REST surface.
+protocols, the Control Plane's OpenAPI REST surface, and the encrypted
+session-recording container.
 
 Rather than living inside one consumer's tree and being vendored by the others
 via a sibling-checkout-path copy script - a mechanism that is a silent no-op in
@@ -21,6 +22,7 @@ contracts/
 ├── openapi/       # REST contract (OpenAPI 3.1)
 ├── proto/         # CP <-> Gateway gRPC contract (protobuf, buf-managed)
 ├── wire/          # Agent<->Gateway and Gateway<->Gateway wire-protocol specs
+├── recording/     # session-recording container format (SLREC2) spec
 ├── redocly.yaml    # OpenAPI linter config
 ├── lint.sh         # buf lint + buf breaking + redocly lint, in one entrypoint
 └── VERSIONING.md   # the authoritative N-1 compatibility / versioning policy
@@ -33,7 +35,7 @@ for the versioning policy and what each current protocol version covers.
 ## Tag scheme
 
 Each tag (`vX.Y.Z`) is a bundle version for this repo, independent of but
-documented against the three sub-contracts it carries at that point (see
+documented against the sub-contracts it carries at that point (see
 [`CHANGELOG.md`](CHANGELOG.md) for the exact mapping). Bundle bumps:
 
 | Bump | When |
