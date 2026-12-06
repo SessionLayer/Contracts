@@ -86,6 +86,25 @@ any break that `BREAKING-CHANGES.md` does not accept, or on an acceptance that
 matches nothing. `VERSIONING.md` §5.1 writes down how `info.version` moves and
 the `x-stability-level` marker for EXPERIMENTAL operations and properties.
 
+**SSH authorization's group membership is visible.** The Control Plane now
+matches the `groups` selectors of data-plane rules, locks and session-limit
+policies against its own record of each identity's IdP groups, captured from
+validated tokens at every OIDC sign-in it sees, and no longer reads the group
+list a Gateway sends. That record decides real access, so an operator who sees a
+group allow fail, or a group deny apply, needs to know what the Control Plane
+believed and how old the belief is. `GET /v1/group-snapshots` lists the
+snapshots, filterable by `identity` and by `state` (`fresh` or `stale`). Each
+entry carries the groups, when the IdP asserted them (the token's `iat`), when
+and through which sign-in path the Control Plane captured them, and the instant
+the entry goes stale. It is read-only and gated on `rbac:read`, the permission
+that reads the rules the snapshots feed. An identity with no snapshot has no
+entry; the description states what unknown membership means for allows and for
+denies. The audit action list gains `groups.snapshot.capture`. The proto comments
+on `AuthorizeRequest.identity_groups` (ignored), `ResolvedIdentity.groups` (not
+set) and `DecisionContext.identity_groups` (the Control Plane's last-known
+groups) now say what the Control Plane does with them; no field, number or type
+changed. All of this is additive, so it needs no `BREAKING-CHANGES.md` row.
+
 ## v0.3.1 - the comments say only what the schema cannot
 
 A `PATCH` by this repo's own rule: contract-repo-only changes with no effect on any
