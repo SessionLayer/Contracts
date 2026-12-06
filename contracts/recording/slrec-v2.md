@@ -1010,8 +1010,9 @@ Note: the Gateway defaults are `frame_pt_max = 16 384` and a 4 GiB budget
   | `containerFormat` | `slrec2` for this container | Step 0, when present |
   | `objectVersionId` | The object-store version identifier | Fetch rule below |
 
-  `contentDigest`, `kid`, `containerFormat` and `objectVersionId` are added to
-  `RecordingResource` by the companion OpenAPI change (Section 13).
+  `status` and `containerFormat` are enums in the OpenAPI contract
+  (`RecordingStatus`, `RecordingContainerFormat`). `contentDigest` is absent
+  while a recording is open, and for a failed capture that left no object.
 
 - **Fetch rule.** A reader that fetches the object from the store itself, and
   holds a record with a non-empty `objectVersionId`, MUST request that exact
@@ -1492,17 +1493,17 @@ Section 10.
 ### 13.2 What readers get
 
 A 1.0 Control Plane MUST serve every field of the 10.1 table in
-`RecordingResource`:
+`RecordingResource`, as the OpenAPI contract (`info.version` 1.0.0) defines it:
 
 - `containerFormat` is `slrec2` for every recording written in this container.
 - The existing `format` value (`asciicast-v2`) keeps naming the payload
   (Section 12), not the container.
+- `containerFormat` and `kid` are fixed when the recording begins, and the
+  finalize values when it is finalized. All of them are write-once.
 
-`contentDigest`, `objectVersionId`, `kid` and `containerFormat` are added to that
-resource by a companion OpenAPI change that is outside this document. Until a
-Control Plane serves them, no Dashboard read can reach `ANCHORED`. The digest is
-also in the `content_digest` detail of the `recording.finalize` audit event, which
-`audit:read` can see.
+A Control Plane that does not serve them leaves every Dashboard read short of
+`ANCHORED`. The digest is also in the `content_digest` detail of the
+`recording.finalize` audit event, which `audit:read` can see.
 
 The Control Plane does not issue replay or export URLs for recordings whose status
 is `recording` or `failed`.

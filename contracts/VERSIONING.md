@@ -94,13 +94,63 @@ not yet upgraded.
 4. **Remove** only at a MAJOR bump; the removed protobuf field number becomes
    `reserved`.
 
+### 5.1 The REST contract
+
+**`info.version`** is the version of the OpenAPI document, in SemVer. It is
+`1.0.0` for the contract that ships with the 1.0 components (the `v2.0.0`
+bundle), and from then on it moves with every released change:
+
+- **MAJOR** for a change `oasdiff breaking` reports at ERR or WARN level against
+  the previous release, such as a removed operation, property or enum value, a
+  narrowed request, or a security scheme taken away. A MAJOR bump of
+  `info.version` comes with a new URI major (`/v2`), served beside `/v1` for the
+  deprecation window above.
+- **MINOR** for an additive change: a new operation, an optional request
+  property, a response property, a new enum value in a request.
+- **PATCH** for a change to descriptions or examples only.
+
+Until the first final release of the bundle that carries `1.0.0`, prereleases
+may still change the contract incompatibly; each such change is accepted in
+`BREAKING-CHANGES.md` like any other.
+
+**The breaking-change gate.** `scripts/openapi-breaking.py` runs in the `gate`
+job. It diffs the spec against the most recent release tag with a pinned
+`oasdiff` and fails on every breaking change that `BREAKING-CHANGES.md` does
+not accept in that tag's section. Accepting a break is therefore a reviewed
+line in a pull request, and against a final release it also requires the MAJOR
+bump above.
+
+**Stability markers.** An operation, or a request or response property, may
+carry `x-stability-level`. The values are oasdiff's; this contract uses two:
+
+| Marker | Class | Promise |
+|---|---|---|
+| none, or `stable` | FROZEN | Covered by this policy: additive in a minor, removed only after deprecation at a major. |
+| `alpha` | EXPERIMENTAL | Ships and works, but may change or disappear in any minor release. The gate does not check it. |
+
+A marker may only move towards `stable`: the gate reports a stable operation or
+property that gains `alpha` as a break. Surfaces that are not part of the
+contract at all, such as the HTML pages of the browser login, are left out of
+the spec rather than marked.
+
+**Problem types.** Errors are RFC 9457 problem documents. `type` is
+`about:blank` unless the status code alone is ambiguous; the custom types live
+under `https://sessionlayer.github.io/problems/<slug>`, each resolving to its
+documentation, and `openapi/problems.md` is the catalog. A new type is a MINOR
+change. A published type URI is never changed or reused, because clients match
+on it.
+
+**Audit actions.** The values of `AuditEventResource.action` are a closed list,
+`audit/actions.md`. A new action is MINOR, and a listed action is never renamed
+or given a new meaning.
+
 ## 6. Current versions
 
 | Contract | Version |
 |---|---|
 | CP ↔ Gateway gRPC `ProtocolVersion` | **1.1** (`protocol_min = 1.0`, `protocol_max = 1.1`) |
 | Agent ↔ Gateway wire `ProtocolVersion` | **1.0** |
-| OpenAPI URI major | **v1** (spec `info.version: 0.1.0`) |
+| OpenAPI URI major | **v1** (spec `info.version: 1.0.0`) |
 
 Every addition below is additive and `buf breaking`-clean: none of it moves the
 gRPC minor past the 1.1 established by the mTLS transport (the first item
@@ -332,8 +382,8 @@ protobuf or wire.
    (keyset) pagination on collections (`cursor`/`limit` params + `*Page`
    envelopes with `nextCursor`), an `Idempotency-Key` header on mutating
    operations (retry-safe replay; a same-key-different-body reuse is a
-   `422`), and RFC 9457 `application/problem+json` errors with stable `type`
-   URIs.
+   `422`), and RFC 9457 `application/problem+json` errors whose `type` is
+   `about:blank` or one of the catalogued custom types (§5.1).
 3. **`origin` provenance** (config `origin` CHECK constrained to
    `IN ('api','ui','default')`): external config automation is out of scope
    by design - config is UI + API over Postgres. The column and the

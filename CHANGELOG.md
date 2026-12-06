@@ -5,11 +5,110 @@ version here is a **bundle tag** for this repo, independent of (but mapped
 against) the three sub-contracts' own versions - see `README.md` "Tag scheme"
 and `contracts/VERSIONING.md` for what each number means and how it moves.
 
-## Unreleased - a recording says whether it is whole, who can open it, and whether it is authentic
+## Unreleased - the REST contract becomes OpenAPI 1.0.0, and the recording container is specified
 
-`contracts/recording/slrec-v2.md` specifies SLREC2. It is the container in which
-the Gateway seals a session recording to the customer-held key before the recording
-goes to WORM storage. The bundle has not specified this format until now.
+`info.version` moves from `0.1.0` to `1.0.0`: this is the REST contract the 1.0
+components ship with. Before freezing it, this change takes out what could never
+work, makes the token endpoint an OAuth endpoint that OAuth clients can talk to,
+and puts a gate in front of every later break. Breaking for consumers, and the
+reason the next bundle is a MAJOR (`v2.0.0`). The gRPC protocol stays `1.1`, the
+wire protocol `1.0` and the URI major `v1`. The only proto change is a comment.
+
+**REST mTLS is gone.** No TLS listener ships and the load balancer terminates
+TLS, so a client certificate never reached the Control Plane. The `mtls`
+security scheme, `POST /v1/auth/device` and `POST /v1/auth/device/poll` (the
+Gateway starts device flows over gRPC `OuterLegAuth`), and the `mtls`
+service-account credential type and auth method are removed. The README states
+how the HTTP Basic escape hatch is gated: off unless enabled, source-CIDR
+allow-listed, warned about at startup, and never an API scheme.
+
+**The token endpoint follows RFC 6749.** The body is form-encoded; unknown
+parameters are ignored; `client_secret_basic` joins `client_secret_post` and
+`private_key_jwt`; a `client_id` that names another client is `invalid_client`;
+a `private_key_jwt` assertion's `aud` must be the issuer identifier and nothing
+else (RFC 7523 as updated by RFC 10070); errors are the RFC 6749 §5.2 object
+rather than a bare status; and a non-empty `scope` is `invalid_scope`, because
+the server defines no scopes. `clientCredentials.tokenUrl` is now the real path,
+`/v1/oauth2/token`, and `/.well-known/oauth-authorization-server` serves RFC 8414
+metadata. Both need an `https` issuer identifier: a Control Plane without one
+serves no metadata and refuses `private_key_jwt`.
+
+**Every error is a problem document, with types a client can rely on.** `type`
+is `about:blank` unless the status is ambiguous. The two custom types,
+`validation-error` and `idempotency-key-conflict`, move from the placeholder
+`docs.sessionlayer.example` to `https://sessionlayer.github.io/problems/<slug>`,
+and `contracts/openapi/problems.md` catalogs them.
+
+**Values that nothing could produce are removed.** `CaAlgorithm` loses `ed25519`,
+`rsa-2048` and `rsa-4096`, which no backend signs; `RecordingKeySealAlgorithm`
+loses `rsa_oaep_sha256`, which the Gateway never implemented. Proto
+`KEY_SEAL_ALGORITHM_RSA_OAEP_SHA256` stays declared, marked reserved, because
+removing it would break `buf breaking`. `agent_forward` stays in `Capability`,
+now described as reserved and always refused.
+
+**Fields that were stored and never read are removed.**
+`ServiceAccount.tokenTtlSeconds` goes: every machine token has the Control
+Plane's token lifetime. A break-glass policy loses `alertTarget`,
+`recordingStrict`, `reviewRequired` and `authPath`, because break-glass behaviour
+is fixed, and with nothing left to change its `PUT` goes too.
+`GatewayResource.joinMethod` narrows to `token`, the only Gateway enrollment
+method.
+
+**Service-account credentials expire by default.** A `client_secret` lives 90
+days unless the request asks for less, and never more than 365. A
+`private_key_jwt` credential lives 365 days by default; it is non-expiring only
+with an explicit, audited `nonExpiring: true`.
+`GET /v1/service-accounts/{id}/credentials` lists credentials, and
+`expiringSoon` marks those with under 14 days left, so rotation by overlap can
+be planned.
+
+**A recording can be checked against the Control Plane's record.**
+`RecordingResource` gains `containerFormat` (`slrec2`), `kid`, `contentDigest`
+and `objectVersionId`, and `status` becomes an enum. A reader with
+`recording:replay` can now select the customer key and anchor a downloaded
+SLREC2 object without audit access. The customer-key endpoint accepts only the
+canonical key encoding, so a key's `fingerprintSha256` is the SLREC2 `kid`.
+
+**The audit chain stops promising what Postgres cannot keep.** `seq` is
+increasing but not gapless: a rolled-back transaction consumes a value without
+writing a row, so the contract no longer says that a gap means a missing row.
+Linkage is the check, and a verifier starts at the oldest retained row, not at
+64 zeroes.
+
+**The audit action list is part of the contract.** `contracts/audit/actions.md`
+is the closed list of `action` values, including ten the Control Plane emitted
+but the documentation never listed, the closed `sftp.*` family with
+`sftp.audit_incomplete`, and the reserved `audit.checkpoint`.
+
+**Breaking changes now need a reviewed acceptance.** `scripts/openapi-breaking.py`
+diffs the spec against the last release tag with a pinned `oasdiff` and fails on
+any break that `BREAKING-CHANGES.md` does not accept, or on an acceptance that
+matches nothing. `VERSIONING.md` §5.1 writes down how `info.version` moves and
+the `x-stability-level` marker for EXPERIMENTAL operations and properties.
+
+**SSH authorization's group membership is visible.** The Control Plane now
+matches the `groups` selectors of data-plane rules, locks and session-limit
+policies against its own record of each identity's IdP groups, captured from
+validated tokens at every OIDC sign-in it sees, and no longer reads the group
+list a Gateway sends. That record decides real access, so an operator who sees a
+group allow fail, or a group deny apply, needs to know what the Control Plane
+believed and how old the belief is. `GET /v1/group-snapshots` lists the
+snapshots, filterable by `identity` and by `state` (`fresh` or `stale`). Each
+entry carries the groups, when the IdP asserted them (the token's `iat`), when
+and through which sign-in path the Control Plane captured them, and the instant
+the entry goes stale. It is read-only and gated on `rbac:read`, the permission
+that reads the rules the snapshots feed. An identity with no snapshot has no
+entry; the description states what unknown membership means for allows and for
+denies. The audit action list gains `groups.snapshot.capture`. The proto comments
+on `AuthorizeRequest.identity_groups` (ignored), `ResolvedIdentity.groups` (not
+set) and `DecisionContext.identity_groups` (the Control Plane's last-known
+groups) now say what the Control Plane does with them; no field, number or type
+changed. All of this is additive, so it needs no `BREAKING-CHANGES.md` row.
+
+**The recording container is specified.** `contracts/recording/slrec-v2.md`
+specifies SLREC2, the container in which the Gateway seals a session recording to
+the customer-held key before the recording goes to WORM storage. The bundle has
+not specified this format until now.
 
 It is the longest-lived thing the platform writes: objects are read years after the
 Gateway that wrote them has been replaced. The pre-1.0 format, SLREC1, was defined
@@ -81,18 +180,12 @@ an incomplete prefix by a header digest that the Control Plane records up front.
 It is versioned by its magic, not negotiated. A reader keeps reading a format for
 as long as objects in it can be within retention.
 
-The specification depends on two contract changes made elsewhere:
-
-- `RecordingResource` gains `contentDigest`, `objectVersionId`, `kid` and
-  `containerFormat`, through the companion OpenAPI change. Until then no Dashboard
-  read is authenticated.
-- The customer-key endpoint refuses non-canonical keys, so that its published
-  fingerprint equals the key ID.
-
-A MINOR bump when released: it adds a contract. No proto, OpenAPI or wire
-definition moves here, and no consumer's generated code changes. The gRPC protocol
-stays `1.1`, the wire protocol `1.0`, the OpenAPI URI major `v1`, and
-`info.version` `0.1.0`.
+The recording container adds a contract and moves no proto, OpenAPI or wire
+definition of its own. Its readers use the `RecordingResource` fields described
+above, and its key identifier is the canonical-key `fingerprintSha256` described
+above. The one proto edit is a comment on `KEY_SEAL_ALGORITHM_RSA_OAEP_SHA256`:
+SLREC2 reserves its own `alg` value 2 for a future hybrid post-quantum KEM, which
+is unrelated to that enum value.
 
 ## v0.3.1 - the comments say only what the schema cannot
 

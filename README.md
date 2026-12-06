@@ -79,5 +79,9 @@ baseline) + `redocly lint` over `contracts/`, via `contracts/lint.sh`. It then
 re-runs `contracts/wire/conformance/framegen` and fails if the committed golden
 frames differ from what the protos in that commit produce - the generator and its
 inputs both live here, and a stale golden is invisible to the consumers that check
-themselves against it. SHA-pinned actions, `permissions: contents: read`.
-Dependabot covers GitHub Actions only - this repo has no runtime dependencies.
+themselves against it. Last, `scripts/openapi-breaking.py` diffs the OpenAPI
+spec against the most recent release tag with a pinned, checksum-verified
+`oasdiff`, and fails on any breaking change that
+[`BREAKING-CHANGES.md`](BREAKING-CHANGES.md) does not accept. SHA-pinned
+actions, `permissions: contents: read`. Dependabot covers GitHub Actions only -
+this repo has no runtime dependencies.
