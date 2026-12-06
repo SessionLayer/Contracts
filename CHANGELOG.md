@@ -62,6 +62,16 @@ with an explicit, audited `nonExpiring: true`.
 `expiringSoon` marks those with under 14 days left, so rotation by overlap can
 be planned.
 
+**A `private_key_jwt` credential is a public key.** The `jwksUri` request
+property goes: the Control Plane stored the URI but never fetched a JWKS, so a
+credential registered that way could never authenticate. `publicKeyPem` is
+required for `private_key_jwt`; a key rotates by issuing a credential for the
+new key and revoking the old one. Fetching a client's JWKS would add an outbound
+fetch (TLS, size and time bounds, caching, address guards) to the token
+endpoint; it can come back additively in 1.x. `keyReference` on a service
+account is reworded: it is an operator's note, never used to authenticate.
+`BREAKING-CHANGES.md` accepts the removal against `v2.0.0-alpha.9`.
+
 **A recording can be checked against the Control Plane's record.**
 `RecordingResource` gains `containerFormat` (`slrec2`), `kid`, `contentDigest`
 and `objectVersionId`, and `status` becomes an enum. A reader with

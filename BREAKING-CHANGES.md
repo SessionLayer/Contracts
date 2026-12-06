@@ -32,6 +32,14 @@ A row accepts a change when the rule id is equal, the operation matches, and
 singleline` prints each message. Keep `<text>` as specific as the change, and
 name the work item in `<reason>`. Lines starting with `#` are comments.
 
+## Against v2.0.0-alpha.9
+
+```allow
+# W-134: a private_key_jwt credential registered by JWKS URI could never
+# authenticate; 1.0 takes public keys only.
+request-property-removed | POST /v1/service-accounts/{serviceAccountId}/credentials | removed the request property `jwksUri` | W-134: the Control Plane never fetched a JWKS, so such a credential could never authenticate
+```
+
 ## Against v0.3.1
 
 These are the removals and corrections that turn the 0.x surface into the
