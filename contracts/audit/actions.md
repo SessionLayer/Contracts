@@ -222,6 +222,7 @@ underscored, however its URL path is spelled.
 |---|---|
 | `audit.search` | Someone searched the audit stream; the query dimensions are in the detail. |
 | `audit.get` | Someone read one audit event. |
+| `audit.verify` | Someone verified the audit hash chain (`GET /v1/audit-chain/verification`). The outcome is `success` when every row walked verified and `failure` when the walk found a break; the detail carries the range walked and, on a failure, its reason and row. |
 
 ## Reserved
 
