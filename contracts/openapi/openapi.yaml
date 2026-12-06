@@ -4201,27 +4201,39 @@ paths:
       description: |
         Recomputes each row's `recordHash` from its content, in `seq` order, and
         checks that each row's `prevHash` is the `recordHash` of the row before
-        it. This is the content check a linkage walk over `GET /v1/audit-events`
-        cannot make: the canonical encoding the hash covers is the Control
-        Plane's own and is not part of this contract.
+        it and that `occurredAt` never decreases along the chain. Every row is
+        walked: a row without a hash is a failure, never skipped. This is the
+        content check a linkage walk over `GET /v1/audit-events` cannot make:
+        the canonical encoding the hash covers is the Control Plane's own and is
+        not part of this contract.
 
-        Without `fromSeq` the walk starts at the oldest retained row and takes
-        its `prevHash` as given: retention drops whole old partitions, so after
-        a prune that row's predecessor no longer exists. `startsAtGenesis` says
-        whether the walk began at the first row ever written. With `fromSeq`
+        Without `fromSeq` the walk starts at the oldest retained row and checks
+        that start. Retention drops whole old partitions, and each prune writes
+        an `audit.prune` row into the chain naming the oldest row it left; the
+        oldest retained row must be that boundary or, if nothing was ever
+        pruned, the first row ever written. Rows removed from the start of the
+        chain any other way fail as `prune_boundary_mismatch`. With `fromSeq`
         and `recordHash` the walk starts at a checkpoint instead: the row at
         `fromSeq` must exist and recompute to `recordHash`, a value recorded
-        earlier and kept somewhere the platform cannot write.
+        earlier and kept somewhere the platform cannot write. `anchor` says
+        which start was checked.
 
         One call walks at most `maxRows` rows. When `complete` is false and
         `valid` is true, verify the next page from this page's head:
         `fromSeq=head.seq` and `recordHash=head.recordHash`. Consecutive pages
         share their boundary row, so a run of pages is one walk.
 
-        What it cannot show: that the newest rows were not removed, since a
-        truncated tail still verifies, or anything against a party able to
-        rewrite every row from some point on. A checkpoint kept off the
-        platform and the off-box forward of each event cover those.
+        One verification runs at a time on each Control Plane replica; a call
+        made while one is running is a `429`. Retry later.
+
+        What it cannot show. A truncated tail still verifies, so it cannot show
+        that the newest rows were not removed. And the hash is not keyed: anyone
+        holding the Control Plane's runtime database credential can append rows
+        that chain correctly, and the database owner can rewrite the chain from
+        a point on. Forward every event off the platform as it is written, and
+        keep checkpoints where the platform cannot write: the newest row's `seq`
+        and `recordHash` at a regular interval, and the boundary of each
+        `audit.prune` row after each prune.
 
         A broken chain is a `200` with `valid: false`, not an error.
         Platform-RBAC gated: an unscoped `audit:read` binding only, as for the
@@ -4274,6 +4286,8 @@ paths:
         '400':
           $ref: '#/components/responses/Problem'
         '403':
+          $ref: '#/components/responses/Problem'
+        '429':
           $ref: '#/components/responses/Problem'
         default:
           $ref: '#/components/responses/Problem'
@@ -8170,14 +8184,14 @@ components:
         - valid
         - complete
         - rowsVerified
-        - startsAtGenesis
+        - anchor
       properties:
         valid:
           type: boolean
           description: >-
-            Every row the walk reached recomputed to its `recordHash` and named
-            the row before it as its `prevHash`, and, from a checkpoint, the
-            first row recomputed to the given `recordHash`.
+            The start of the walk checked out (see `anchor`), and every row the
+            walk reached recomputed to its `recordHash`, named the row before it
+            as its `prevHash`, and has an `occurredAt` no earlier than that row's.
         complete:
           type: boolean
           description: >-
@@ -8188,11 +8202,20 @@ components:
           format: int64
           minimum: 0
           description: How many rows verified, counting from the first.
-        startsAtGenesis:
-          type: boolean
+        anchor:
+          type: string
+          enum:
+            - genesis
+            - prune_boundary
+            - checkpoint
+            - none
           description: >-
-            The first row walked is the first row ever written: its `prevHash`
-            is 64 zeroes. False after any retention prune, which is expected.
+            How the start of the walk was checked. `genesis`: the first row
+            walked is the first row ever written (its `prevHash` is 64 zeroes).
+            `prune_boundary`: it is the oldest row the newest `audit.prune` row
+            left. `checkpoint`: it matched the given `fromSeq` and `recordHash`.
+            `none`: `fromSeq` was given without `recordHash`, so its `prevHash`
+            was taken as given.
         first:
           $ref: '#/components/schemas/AuditChainRow'
         head:
@@ -8210,6 +8233,7 @@ components:
       required:
         - auditEventId
         - seq
+        - occurredAt
         - prevHash
         - recordHash
       properties:
@@ -8219,6 +8243,9 @@ components:
         seq:
           type: integer
           format: int64
+        occurredAt:
+          type: string
+          format: date-time
         prevHash:
           type: string
         recordHash:
@@ -8238,24 +8265,34 @@ components:
           enum:
             - record_hash_mismatch
             - prev_hash_mismatch
+            - occurred_at_decreasing
             - seq_not_increasing
             - unchained_row
             - checkpoint_mismatch
             - checkpoint_not_found
+            - prune_boundary_mismatch
           description: >-
             `record_hash_mismatch`: the row's content does not recompute to its
             `recordHash`, so the row was altered. `prev_hash_mismatch`: the
             row's `prevHash` is not the previous row's `recordHash`, so a row
             between them was removed or the order changed.
-            `seq_not_increasing`: two rows share a `seq` or are out of order.
-            `unchained_row`: a row in the chain has no `prevHash`.
-            `checkpoint_mismatch`: the row at `fromSeq` does not recompute to
-            the given `recordHash`. `checkpoint_not_found`: no chained row has
-            `seq` equal to `fromSeq`.
+            `occurred_at_decreasing`: the row's `occurredAt` is earlier than the
+            previous row's; the Control Plane never writes that, so the row was
+            appended or altered outside it. `seq_not_increasing`: two rows share
+            a `seq` or are out of order. `unchained_row`: the row has no
+            `prevHash` or no `recordHash`. `checkpoint_mismatch`: the row at
+            `fromSeq` does not recompute to the given `recordHash`.
+            `checkpoint_not_found`: no row has `seq` equal to `fromSeq`.
+            `prune_boundary_mismatch`: the oldest retained row is not the
+            boundary the newest `audit.prune` row recorded or, with no
+            `audit.prune` row, not the first row ever written, so rows were
+            removed from the start of the chain other than by retention.
         auditEventId:
           type: string
           format: uuid
-          description: The row the walk stopped at. Absent for `checkpoint_not_found`.
+          description: >-
+            The row the walk stopped at. Absent for `checkpoint_not_found`, and
+            for `prune_boundary_mismatch` when the chain is empty.
         seq:
           type: integer
           format: int64

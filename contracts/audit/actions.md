@@ -224,6 +224,12 @@ underscored, however its URL path is spelled.
 | `audit.get` | Someone read one audit event. |
 | `audit.verify` | Someone verified the audit hash chain (`GET /v1/audit-chain/verification`). The outcome is `success` when every row walked verified and `failure` when the walk found a break; the detail carries the range walked and, on a failure, its reason and row. |
 
+## Audit retention
+
+| Action | Emitted when |
+|---|---|
+| `audit.prune` | Retention dropped audit partitions older than its cutoff. The database owner's prune function (`runtime.audit_prune_before`) writes this row into the chain itself, with actor `db:<role>` for the database role that ran it. The detail carries `cutoff`, `retention_days`, `dropped` (the partition names, comma-separated) and the boundary the oldest remaining row must match: `boundary_seq`, `boundary_prev_hash` and `boundary_record_hash`. All three are empty when no older row remains, and this row is then the oldest. A verification that starts at the oldest retained row checks it against the newest `audit.prune` row. |
+
 ## Reserved
 
 Names set aside for a planned event. The Control Plane does not write them yet; a

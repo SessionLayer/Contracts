@@ -96,13 +96,24 @@ written when the Control Plane fails a recording that no Gateway will finalize.
 
 **The Control Plane recomputes its audit chain on request.**
 `GET /v1/audit-chain/verification` recomputes each row's `recordHash` from its
-content and checks the linkage, from the oldest retained row or from a
-checkpoint (`fromSeq` with the `recordHash` recorded for it), at most `maxRows`
-rows per call, and answers `AuditChainVerification`: whether the walk verified,
-whether it reached the head, the first and last rows it walked, and on a break
-the row and the reason. A next page starts from the previous page's head.
-Gated on an unscoped `audit:read`, like the chain fields, and audited as the new
-action `audit.verify`. Additive, so no `BREAKING-CHANGES.md` row.
+content and checks the linkage and that `occurredAt` never decreases, at most
+`maxRows` rows per call, and answers `AuditChainVerification`. It reports
+whether the walk verified, how its start was anchored, whether it reached the
+head, the first and last rows it walked, and on a break the row and the reason.
+Every row is walked; a row without a hash is a failure. Without `fromSeq` the
+oldest retained row must be the boundary the newest `audit.prune` row recorded,
+or the first row ever written. With `fromSeq` and the `recordHash` recorded for
+it, the walk starts at that checkpoint. A next page starts from the previous
+page's head. One verification runs at a time on each replica, and a second is a
+`429`. Gated on an unscoped `audit:read`, like the chain fields, and audited as
+the new action `audit.verify`. The description says what the chain cannot show:
+the hash is not keyed, so a holder of the runtime database credential can append
+correctly chained rows, and events must be forwarded off the platform. Additive,
+so no `BREAKING-CHANGES.md` row.
+
+**Each audit prune is in the chain.** The new action `audit.prune` is written by
+the database owner's prune function itself. It records the cutoff, the dropped
+partitions and the oldest remaining row, the boundary a verification checks.
 
 **A lock deny names its lock.** An `authz.decision` deny whose reason is
 `LOCKED` carries the denying lock's id as `lock_id` in its detail, so the row
