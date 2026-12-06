@@ -219,6 +219,13 @@ hold through a rotation. The audit catalog adds `ca.promote` and `ca.drain`, and
 `ca.rotate` now means a rotation began. No change `oasdiff` reports as breaking,
 but a client that expected `rotate` to promote must now call `promote`.
 
+**Deleting a CA follows its rotation state.** `DELETE /v1/cas/{caId}` on an
+`outgoing` CA is now a `409` that names `drainCa`: deleting it removed its key
+from the trusted set at once, skipping the wait for its certificates to expire
+that a drain enforces, and needed only `ca:manage`. Deleting an `incoming` CA
+abandons the rotation and needs `ca:rotate`, the permission that began it.
+Deleting the `active` CA stays refused; an `expired` CA is deleted as before.
+
 **A CA says when its key became trusted.** `CaResource` adds the read-only
 `trustedSince`: when the CA's key entered its kind's trusted set, which is when
 the CA was created. The Control Plane cannot see a fleet's trust files, so this
