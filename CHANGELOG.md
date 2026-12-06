@@ -52,7 +52,11 @@ Plane's token lifetime. A break-glass policy loses `alertTarget`,
 `recordingStrict`, `reviewRequired` and `authPath`, because break-glass behaviour
 is fixed, and with nothing left to change its `PUT` goes too.
 `GatewayResource.joinMethod` narrows to `token`, the only Gateway enrollment
-method.
+method. `ServiceAccount.keyReference` goes from the resource and from the create
+and update requests: an operator's note the Control Plane never used to
+authenticate (a client authenticates with one of the service account's
+credentials). With it goes the only `422` those two operations could answer;
+`BREAKING-CHANGES.md` accepts the removal against `v2.0.0-alpha.13`.
 
 **Service-account credentials expire by default.** A `client_secret` lives 90
 days unless the request asks for less, and never more than 365. A
@@ -68,9 +72,8 @@ credential registered that way could never authenticate. `publicKeyPem` is
 required for `private_key_jwt`; a key rotates by issuing a credential for the
 new key and revoking the old one. Fetching a client's JWKS would add an outbound
 fetch (TLS, size and time bounds, caching, address guards) to the token
-endpoint; it can come back additively in 1.x. `keyReference` on a service
-account is reworded: it is an operator's note, never used to authenticate.
-`BREAKING-CHANGES.md` accepts the removal against `v2.0.0-alpha.9`.
+endpoint; it can come back additively in 1.x. `BREAKING-CHANGES.md` accepts
+the removal against `v2.0.0-alpha.9`.
 
 **A recording can be checked against the Control Plane's record.**
 `RecordingResource` gains `containerFormat` (`slrec2`), `kid`, `contentDigest`

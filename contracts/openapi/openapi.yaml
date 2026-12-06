@@ -2785,8 +2785,9 @@ paths:
       operationId: createServiceAccount
       summary: Create a service account (admin).
       description: |
-        Creates a machine-consumer definition. A `keyReference` that looks like
-        private material is a `422`. The response NEVER contains a secret.
+        Creates a machine-consumer definition. The response NEVER contains a
+        secret: a client authenticates with one of the service account's
+        credentials (`POST /v1/service-accounts/{serviceAccountId}/credentials`).
         Machine tokens all share the Control Plane's token lifetime
         (`expires_in` on the token response). Platform-RBAC gated
         (`user:manage`) + audited.
@@ -2812,8 +2813,6 @@ paths:
         '403':
           $ref: '#/components/responses/Problem'
         '409':
-          $ref: '#/components/responses/Problem'
-        '422':
           $ref: '#/components/responses/Problem'
         default:
           $ref: '#/components/responses/Problem'
@@ -2843,8 +2842,8 @@ paths:
       operationId: updateServiceAccount
       summary: Update a service account (admin).
       description: |
-        Replaces a service account's mutable fields (the `name` is immutable). A bad
-        `keyReference` is a `422`; a stale `version` is a `409`.
+        Replaces a service account's mutable fields (the `name` is immutable). A
+        stale `version` is a `409`.
         Platform-RBAC gated (`user:manage`) + audited.
       tags:
         - service-accounts
@@ -2868,8 +2867,6 @@ paths:
         '404':
           $ref: '#/components/responses/Problem'
         '409':
-          $ref: '#/components/responses/Problem'
-        '422':
           $ref: '#/components/responses/Problem'
         default:
           $ref: '#/components/responses/Problem'
@@ -6822,12 +6819,6 @@ components:
           type: string
         authMethod:
           $ref: '#/components/schemas/ServiceAccountAuthMethod'
-        keyReference:
-          type: string
-          description: >-
-            An operator's note naming the client's key, such as a key ID. Never
-            a secret. The Control Plane does not authenticate with it: a client
-            authenticates with one of the service account's credentials.
         origin:
           $ref: '#/components/schemas/Origin'
         version:
@@ -6853,13 +6844,6 @@ components:
           type: string
         authMethod:
           $ref: '#/components/schemas/ServiceAccountAuthMethod'
-        keyReference:
-          type: string
-          description: >-
-            An operator's note naming the client's key, such as a key ID.
-            Private key material is a `422`. The Control Plane does not
-            authenticate with it: a client authenticates with one of the
-            service account's credentials.
       additionalProperties: false
     UpdateServiceAccountRequest:
       type: object
@@ -6871,8 +6855,6 @@ components:
           type: string
         authMethod:
           $ref: '#/components/schemas/ServiceAccountAuthMethod'
-        keyReference:
-          type: string
         version:
           type: integer
           format: int64
