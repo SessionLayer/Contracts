@@ -191,6 +191,11 @@ tags:
       look for is one that still counts with no live session behind it. Read
       gated (`audit:read`) like `sessions`; release gated (`lock:write`) +
       audited, one lease at a time and never in bulk.
+  - name: group-snapshots
+    description: >-
+      The Control Plane's record of each identity's IdP groups: the only group
+      membership SSH authorization reads. Read-only and gated (`rbac:read`), like
+      the rules whose group selectors it feeds.
   - name: recordings
     description: >-
       Session-recording admin surface.
@@ -3572,6 +3577,67 @@ paths:
         '403':
           $ref: '#/components/responses/Problem'
         '404':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
+  /v1/group-snapshots:
+    get:
+      operationId: listGroupSnapshots
+      summary: List identities' IdP group snapshots.
+      description: |
+        One entry per identity the Control Plane holds IdP groups for: the groups
+        the IdP asserted in the newest validated token the Control Plane has seen
+        for that identity, when the IdP asserted them, where the token was
+        captured, and whether the assertion is still fresh. SSH authorization
+        reads group membership from here and never from a Gateway, so this is what
+        every group selector in a data-plane rule, lock or session-limit policy is
+        matched against.
+
+        A snapshot is captured at each OIDC sign-in the Control Plane sees: the
+        sign-in that approves an SSH device-flow login, a sign-in on the Control
+        Plane's own login page, and a REST bearer from the configured IdP (the
+        Dashboard's sign-in). A token older than the stored assertion never
+        replaces it. A group change made at the IdP therefore reaches SSH at the
+        identity's next sign-in, or when the snapshot goes stale; a Lock is the
+        way to deny at once.
+
+        Membership is unknown for a `stale` entry and for an identity with no
+        entry. A group allow never matches unknown membership; group-targeted deny
+        rules, locks and session limits apply to it under the default stale
+        policy. A registered service account has no IdP groups by definition: it
+        has no entry, and its membership is known to be empty.
+
+        Cursor-paginated, ordered by identity. Platform-RBAC gated (`rbac:read`).
+      tags:
+        - group-snapshots
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - name: identity
+          in: query
+          required: false
+          description: >-
+            Filter to one identity, matched exactly as the identity claim
+            resolves it. An identity with no snapshot returns an empty page.
+          schema:
+            type: string
+            maxLength: 512
+        - name: state
+          in: query
+          required: false
+          description: Filter by freshness at the time of the request.
+          schema:
+            $ref: '#/components/schemas/GroupSnapshotState'
+      responses:
+        '200':
+          description: A page of group snapshots.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GroupSnapshotPage'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '403':
           $ref: '#/components/responses/Problem'
         default:
           $ref: '#/components/responses/Problem'
@@ -7197,6 +7263,87 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/SessionLeaseResource'
+        nextCursor:
+          type: string
+          description: Cursor for the next page; absent on the last page.
+      additionalProperties: false
+    GroupSnapshotState:
+      type: string
+      title: Group Snapshot State
+      description: >-
+        `fresh`: the IdP asserted these groups less than the configured snapshot
+        TTL ago, so group allows match them. `stale`: the assertion is older;
+        membership is unknown until the identity signs in again.
+      enum:
+        - fresh
+        - stale
+    GroupSnapshotSource:
+      type: string
+      title: Group Snapshot Source
+      description: >-
+        Where the asserting token was captured. `device_flow`: the sign-in that
+        approved an SSH device-flow login. `web_login`: a sign-in on the Control
+        Plane's own login page. `rest_bearer`: a REST bearer from the configured
+        IdP, as the Dashboard sends after its sign-in.
+      enum:
+        - device_flow
+        - web_login
+        - rest_bearer
+    GroupSnapshotResource:
+      type: object
+      title: Group Snapshot
+      description: >-
+        The IdP groups of one identity as the Control Plane last saw them asserted.
+      required:
+        - identity
+        - groups
+        - assertedAt
+        - capturedAt
+        - source
+        - state
+        - staleAt
+      properties:
+        identity:
+          type: string
+          description: The identity, as the configured identity claim resolves it.
+        groups:
+          type: array
+          description: >-
+            The groups the IdP asserted, sorted and de-duplicated. Empty when the
+            token carried none.
+          items:
+            type: string
+        assertedAt:
+          type: string
+          format: date-time
+          description: >-
+            When the IdP asserted the groups: the token's `iat`, never later than
+            `capturedAt`. Freshness is measured from here.
+        capturedAt:
+          type: string
+          format: date-time
+          description: When the Control Plane stored the assertion.
+        source:
+          $ref: '#/components/schemas/GroupSnapshotSource'
+        state:
+          $ref: '#/components/schemas/GroupSnapshotState'
+        staleAt:
+          type: string
+          format: date-time
+          description: >-
+            `assertedAt` plus the configured snapshot TTL. From this instant the
+            entry is `stale`.
+      additionalProperties: false
+    GroupSnapshotPage:
+      type: object
+      title: Group Snapshot Page
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/GroupSnapshotResource'
         nextCursor:
           type: string
           description: Cursor for the next page; absent on the last page.

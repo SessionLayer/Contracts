@@ -55,6 +55,7 @@ Rows are machine-read: the first cell of every table row below is one action.
 | `pin.resolve` | A pinned key authenticated an SSH connection. |
 | `pin.revoke` | A pin was revoked. |
 | `usercert.resolve` | A user SSH certificate was presented and resolved. |
+| `groups.snapshot.capture` | The Control Plane recorded the IdP groups a validated token asserted for an identity (a device-flow approval, a sign-in on its login page, or an IdP REST bearer). Written only when the stored snapshot changes. The detail carries the source, the groups and when the IdP asserted them. |
 | `machine.token.issue` | A machine consumer asked the token endpoint for a bearer token. |
 | `machine.credential.issue` | A service-account credential was issued. The detail records the credential type, its expiry, and whether it was issued non-expiring. |
 | `machine.credential.revoke` | A service-account credential was revoked. |
@@ -63,7 +64,7 @@ Rows are machine-read: the first cell of every table row below is one action.
 
 | Action | Emitted when |
 |---|---|
-| `authz.decision` | A connect-time data-plane decision was made: `success` on allow, `denied` on deny. An allow carries the full snapshot: node, labels, capabilities, access model, source IP and correlation id. |
+| `authz.decision` | A connect-time data-plane decision was made: `success` on allow, `denied` on deny. An allow carries the full snapshot: node, labels, capabilities, access model, source IP and correlation id. The detail's `group_membership` says how current the identity's IdP groups were (`fresh`, `stale`, `missing` or `machine`), and `group_membership_unknown_deny` is `true` on a deny that only unknown membership caused. |
 | `platform.authz` | A platform-RBAC permission check ran; the permission is the subject. |
 | `session.sign` | A session certificate was signed for an allowed connection. |
 | `session.end` | A session ended; the end reason is in the detail. |
