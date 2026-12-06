@@ -51,7 +51,7 @@ Rows are machine-read: the first cell of every table row below is one action.
 | `device.approve` | A user approved a device flow at the verification page. |
 | `otp.issue` | An admin issued a single-use OTP. |
 | `otp.verify` | An OTP was presented at SSH authentication. |
-| `pin.create` | An admin pinned a key fingerprint to an identity. |
+| `pin.create` | A key fingerprint was pinned to an identity, or an existing pin was reissued. The detail's `origin` is `admin` for `POST /v1/pins`, or `auto` for the pin the Control Plane creates after an OTP or device-flow login; an `auto` pin's actor is the Gateway that brokered the login. |
 | `pin.resolve` | A pinned key authenticated an SSH connection. |
 | `pin.revoke` | A pin was revoked. |
 | `usercert.resolve` | A user SSH certificate was presented and resolved. |

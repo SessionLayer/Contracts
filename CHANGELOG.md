@@ -316,6 +316,32 @@ own, so the address alone cannot tell the user's login from an attacker's
 Plane shows them and never authorizes by them. A Gateway that does not send
 them leaves the target shown as unknown.
 
+**A key is pinned after an OTP or device-flow login (FR-AUTH-10).** Until
+now only an admin could pin a key, so a user without a user certificate
+approved every connection in a browser. `ResolveOtpResponse` and
+`PollDeviceFlowResponse` gain `pin_token` (fields 2 and 3): a single-use
+token from the resolution that authenticated the connection.
+`AuthorizeRequest` gains `pin_public_key_fingerprint` (field 11) and
+`pin_token` (field 12).
+- **Which key.** The fingerprint is that of a key the client signed with
+  earlier in the same connection, with a signature the Gateway verified; a
+  key that was only offered is never sent.
+- **What the CP creates.** On ALLOW, the Control Plane consumes the token,
+  which must match the calling Gateway, the identity and the source address,
+  and creates or reissues the pin:
+  - bound to the source address as a /32 (a /64 for IPv6);
+  - expiring no later than the decision's grant;
+  - with the decision's allowed logins as its principals.
+- **What the request cannot choose.** Nothing in it chooses the pin's
+  identity, principals, source or lifetime. A connection authenticated by a
+  pin, a certificate or break-glass has no token, so it can never mint one.
+  A bad token or fingerprint creates no pin and never changes the decision.
+- **What admins see.** `PinResource` gains `origin` (`admin` or `auto`), and
+  the `pin.create` audit row says which.
+
+The proto fields are additive. `origin` is a new required response property,
+also additive, so no `BREAKING-CHANGES.md` row.
+
 **`gateway-relay-v1` is EXPERIMENTAL.** Both ends are the Gateway, and it is
 outside the compatibility promise; it may change in any minor release.
 
