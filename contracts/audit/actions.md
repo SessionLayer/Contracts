@@ -55,7 +55,7 @@ Rows are machine-read: the first cell of every table row below is one action.
 | `pin.resolve` | A pinned key authenticated an SSH connection. |
 | `pin.revoke` | A pin was revoked. |
 | `usercert.resolve` | A user SSH certificate was presented and resolved. |
-| `groups.snapshot.capture` | The Control Plane recorded the IdP groups a validated token asserted for an identity (a device-flow approval, a sign-in on its login page, or an IdP REST bearer). Written only when the stored snapshot changes. The detail carries the source, the groups and when the IdP asserted them. |
+| `groups.snapshot.capture` | A validated token's IdP groups for an identity were handled (a device-flow approval, a sign-in on the Control Plane's login page, or an IdP REST bearer). `success`: the stored snapshot changed; the detail carries the source, the groups and when the IdP asserted them. `failure` (reason `groups_claim_malformed` or `capture_error`) or `denied` (reason `subject_mismatch`): the groups could not be captured and the existing snapshot was invalidated, so the identity's membership is unknown. A token with no groups claim writes no event. |
 | `machine.token.issue` | A machine consumer asked the token endpoint for a bearer token. |
 | `machine.credential.issue` | A service-account credential was issued. The detail records the credential type, its expiry, and whether it was issued non-expiring. |
 | `machine.credential.revoke` | A service-account credential was revoked. |
@@ -64,7 +64,7 @@ Rows are machine-read: the first cell of every table row below is one action.
 
 | Action | Emitted when |
 |---|---|
-| `authz.decision` | A connect-time data-plane decision was made: `success` on allow, `denied` on deny. An allow carries the full snapshot: node, labels, capabilities, access model, source IP and correlation id. The detail's `group_membership` says how current the identity's IdP groups were (`fresh`, `stale`, `missing` or `machine`), and `group_membership_unknown_deny` is `true` on a deny that only unknown membership caused. |
+| `authz.decision` | A connect-time data-plane decision was made: `success` on allow, `denied` on deny. An allow carries the full snapshot: node, labels, capabilities, access model, source IP and correlation id. The detail's `group_membership` says how current the identity's IdP groups were (`fresh`, `stale`, `missing` or `machine`), `group_membership_unknown_deny` is `true` on a deny that only unknown membership caused, `group_membership_unknown_limit` is `true` on an allow whose session limits applied only because membership was unknown, and `group_membership_unknown_ignored` is `true` on a break-glass decision made while membership was unknown. |
 | `platform.authz` | A platform-RBAC permission check ran; the permission is the subject. |
 | `session.sign` | A session certificate was signed for an allowed connection. |
 | `session.end` | A session ended; the end reason is in the detail. |
@@ -100,7 +100,7 @@ connect creates, and the one the mandatory review refers to.
 | `breakglass.offline_code.issue` | A batch of offline codes was issued. |
 | `breakglass.resolve` | A break-glass credential was presented at SSH authentication. |
 | `breakglass.authenticated` | Break-glass authentication succeeded. |
-| `breakglass.activation` | The activation record was created on connect, with strict recording forced. |
+| `breakglass.activation` | The activation record was created on connect, with strict recording forced. The detail's `group_membership`, and `group_membership_unknown_ignored` when membership was unknown, tell the review that group locks were matched on last-known groups only. |
 | `breakglass.review` | The mandatory post-hoc review was recorded. |
 
 ## Locks and nodes
