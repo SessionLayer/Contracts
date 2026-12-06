@@ -10,12 +10,19 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Nightly on the default branch, so main is re-checked without a commit: a
+  # pinned tool, image or crate the checks fetch that stops resolving fails here
+  # the day it happens rather than on the next contract change.
+  schedule:
+    - cron: "41 3 * * *"
 
 permissions:
   contents: read
 
+# The nightly run gets its own group so it never cancels, or is cancelled by, a
+# push run on main.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'schedule' && 'nightly-' || '' }}${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
