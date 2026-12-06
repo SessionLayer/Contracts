@@ -43,6 +43,10 @@ enum WormMode {
 enum KeySealAlgorithm {
   KEY_SEAL_ALGORITHM_UNSPECIFIED = 0;
   KEY_SEAL_ALGORITHM_ECIES_P256_HKDF_SHA256_AES256GCM = 1;
+  // Reserved. Never implemented: the REST API does not accept it, the Control
+  // Plane never sends it, and SLREC2 assigns no algorithm number 2. A receiver
+  // MUST refuse it. It stays declared only because removing an enum value is a
+  // breaking change under `buf breaking`; never give the number a new meaning.
   KEY_SEAL_ALGORITHM_RSA_OAEP_SHA256 = 2;
 }
 
