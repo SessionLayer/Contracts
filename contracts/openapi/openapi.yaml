@@ -6011,7 +6011,7 @@ components:
       type: string
       title: CA Backend
       description: |
-        Where a CA's private key lives. Three of these can actually sign:
+        Where a CA's private key lives. All four can sign:
 
         - `local` - the key is in the Control Plane's database, encrypted under an
           operator KEK. Always available.
@@ -6022,11 +6022,12 @@ components:
         - `aws_kms` - the key is in AWS KMS and never leaves it. The Control Plane
           signs by calling `Sign` on a pinned key ARN, and the deployment must have
           `sessionlayer.ca.aws.*` configured; the same fail-closed rule applies.
-
-        `vault` is an **integration seam with no implementation**: the interface
-        exists for a deployment to bind, but this build cannot produce a signer for
-        it, so a CA naming it would accept the write and then fail every signature.
-        Creating or updating a CA onto it is rejected (`422`).
+        - `vault` - the key is in a HashiCorp Vault or OpenBao SSH secrets engine
+          and never leaves it. The Control Plane sends only the subject's public key
+          to `POST /v1/<mount>/sign/<role>`, never `/issue`, and checks every field
+          and the signature of the certificate it gets back against the CA key
+          pinned when the CA was adopted. The deployment must have
+          `sessionlayer.ca.vault.*` configured; the same fail-closed rule applies.
 
         The set is deliberately never narrowed - a row an upgraded deployment
         already holds must stay readable.
@@ -6522,13 +6523,20 @@ components:
             - $ref: '#/components/schemas/CaBackend'
           description: |
             The backend the incoming key lives in; defaults to the active CA's.
-            Naming a backend this build has no signer for is a `422` - the check
-            happens before anything is written, so a rotation cannot leave the CA
-            kind pointing at a key nothing can sign with.
+            Naming a backend this Control Plane is not configured for is a `422` -
+            the check happens before anything is written, so a rotation cannot
+            leave the CA kind pointing at a key nothing can sign with.
 
             When this is `azure_keyvault`, `keyReference` is required and must be a
             fully **versioned** Key Vault key identifier. When it is `aws_kms`,
-            `keyReference` is required and must be a KMS **key ARN**.
+            `keyReference` is required and must be a KMS **key ARN**. When it is
+            `vault`, `keyReference` is required and must be `<mount>/roles/<role>`.
+
+            A key service whose key cannot back the CA - the wrong key type, a
+            role that would sign outside the certificate profile, a service that
+            cannot be reached - is a `409` naming what to change. So is a key, or
+            a Vault mount, that is or ever was another CA kind's: a key is never
+            reused across kinds, even after the CA that held it is retired.
         keyReference:
           type: string
           minLength: 1
@@ -6548,6 +6556,16 @@ components:
             refused for the same reason: `kms:UpdateAlias` repoints an alias without
             changing anything the Control Plane can see, which swaps the signing key
             underneath a CA whose old public half is already distributed.
+
+            For `vault` this is `<mount>/roles/<role>`, the path the role is written
+            to (for example `ssh-session/roles/session`); the mount may contain
+            slashes. The Vault server and namespace come from the Control Plane's
+            configuration, never from the reference. Adoption only reads: it checks
+            the role and pins the CA key that role signs with, and writes nothing to
+            Vault. A role that would sign outside the certificate profile is
+            refused. For the user-facing CA the role must not let the requester
+            choose the key id, and on OpenBao it must pin `issuer_ref` to an issuer
+            id rather than float on the mount's default.
       additionalProperties: false
     CaPage:
       type: object
