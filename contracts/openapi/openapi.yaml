@@ -4263,7 +4263,9 @@ components:
       name: limit
       in: query
       required: false
-      description: Maximum items to return in one page (the server clamps to its maximum).
+      description: >-
+        Maximum items to return in one page, from 1 to 200. A value outside that
+        range is a `400`; it is not clamped.
       schema:
         type: integer
         format: int32
@@ -7553,8 +7555,10 @@ components:
       title: Group Snapshot State
       description: >-
         `fresh`: the IdP asserted these groups less than the configured snapshot
-        TTL ago, so group allows match them. `stale`: the assertion is older;
-        membership is unknown until the identity signs in again.
+        TTL ago, so group allows match them. `stale`: the assertion is older, or
+        the Control Plane invalidated the snapshot because a later sign-in's
+        groups could not be captured; membership is unknown until the identity
+        signs in again.
       enum:
         - fresh
         - stale
@@ -7612,8 +7616,10 @@ components:
           type: string
           format: date-time
           description: >-
-            `assertedAt` plus the configured snapshot TTL. From this instant the
-            entry is `stale`.
+            When the entry stops being fresh: `assertedAt` plus the configured
+            snapshot TTL or, for a snapshot the Control Plane invalidated, the
+            invalidation if that came first. From this instant the entry is
+            `stale`.
       additionalProperties: false
     GroupSnapshotPage:
       type: object
