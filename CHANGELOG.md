@@ -120,6 +120,13 @@ be captured (outcome `failure` or `denied`, which invalidates the identity's
 snapshot), and the `authz.decision` and `breakglass.activation` rows list their
 group-membership detail keys.
 
+**Two descriptions now say what the Control Plane does.** `limit` is 1 to 200,
+as its schema always said; a value outside that range is a `400`, not clamped
+to the maximum as the description claimed. A group snapshot the Control Plane
+invalidated (a later sign-in whose groups could not be captured) is `stale`, and
+its `staleAt` is the invalidation when that came before the TTL expiry. Wording
+only: no schema changed.
+
 **Pins can be revoked by identity.** `DELETE /v1/pins?identity=` revokes every
 live pin of one identity and answers with how many (`PinRevocation`):
 offboarding is an admin revoke-by-identity, and until now it took one
