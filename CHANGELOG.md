@@ -186,6 +186,13 @@ hold through a rotation. The audit catalog adds `ca.promote` and `ca.drain`, and
 `ca.rotate` now means a rotation began. No change `oasdiff` reports as breaking,
 but a client that expected `rotate` to promote must now call `promote`.
 
+**A CA says when its key became trusted.** `CaResource` adds the read-only
+`trustedSince`: when the CA's key entered its kind's trusted set, which is when
+the CA was created. The Control Plane cannot see a fleet's trust files, so this
+is the warning it can give: before promoting an incoming CA, compare its
+`trustedSince` with how long the fleet takes to pick up a new trusted key. The
+`ca.promote` audit detail records the same dwell as `incomingTrustedForSeconds`.
+
 **The recording container is specified.** `contracts/recording/slrec-v2.md`
 specifies SLREC2, the container in which the Gateway seals a session recording to
 the customer-held key before the recording goes to WORM storage. The bundle has

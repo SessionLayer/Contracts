@@ -193,7 +193,7 @@ underscored, however its URL path is spelled.
 | `ca.update` | A CA configuration was updated. |
 | `ca.delete` | A CA configuration was deleted. |
 | `ca.rotate` | A CA rotation began: a new key was stored as `incoming`. |
-| `ca.promote` | An incoming CA was promoted to `active`; the previous active CA became `outgoing`. |
+| `ca.promote` | An incoming CA was promoted to `active`; the previous active CA became `outgoing`. The detail's `incomingTrustedForSeconds` is how long the promoted key had been listed by the public-key export, from its `trustedSince` to the promote. |
 | `ca.drain` | An outgoing CA was drained to `expired` and left the trusted set. |
 | `service_account.create` | A service account was created. |
 | `service_account.update` | A service account was updated. |

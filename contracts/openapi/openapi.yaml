@@ -2381,7 +2381,9 @@ paths:
         Promote only after every node trusts the incoming key (session CA) or
         every client trusts it (host CA). The Control Plane cannot see your
         fleet's trust files: a certificate signed by a key a node does not trust
-        is refused at that node.
+        is refused at that node. The incoming CA's `trustedSince` says how long
+        its key has been listed by the export; the audit record of the promote
+        states the same as `incomingTrustedForSeconds`.
 
         `caId` must be the kind's `incoming` CA; any other state is a `409`.
         Platform-RBAC gated (`ca:rotate`) + audited (`ca.promote`).
@@ -6596,6 +6598,21 @@ components:
         updatedAt:
           type: string
           format: date-time
+        trustedSince:
+          type: string
+          format: date-time
+          readOnly: true
+          description: |
+            When this CA's key entered its kind's trusted set: the moment the CA
+            was created, `incoming` by a rotation or `active` by a create. From
+            then on the public-key export lists the key, so this is when its
+            distribution to nodes (session CA) or clients (host CA) could begin.
+            It never changes: a CA's key cannot change once the CA exists.
+
+            Before promoting, compare it with how long your fleet takes to pick
+            up a new trusted key. On a promote response, `updatedAt` minus
+            `trustedSince` is how long the key had been trusted before it began
+            signing.
       additionalProperties: false
     CreateCaRequest:
       type: object
