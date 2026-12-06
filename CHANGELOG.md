@@ -405,6 +405,22 @@ the protos with `main`, so on `main` itself it compared main with main. It now
 compares them with the release tag pinned in the script, fetched from GitHub,
 so the consumers that run it on their vendored copy check the same baseline.
 
+**The shared TLS sources build the *ring* provider themselves.** rustls
+0.23.48 deprecates `rustls::crypto::ring::default_provider()`, because *ring*
+has no post-quantum key exchange, and the consumers run clippy with
+`-D warnings`, so they were held at rustls 0.23.47. `rust/tls.rs` now has
+`ring_provider()`, which assembles the same provider from rustls's public
+*ring* parts: the default cipher suites and key exchange groups, webpki's
+*ring* signature algorithms, and *ring* for randomness and private keys.
+`install_ring_provider()` and the pinned-certificate verifier in `rust/mtls.rs`
+use it. A test holds it equal, field by field, to the one rustls builds, so an
+upgrade that changes rustls's *ring* defaults fails there. Key exchange stays
+classical. Moving to a post-quantum provider is a separate change. A consumer
+now needs `ring` 0.17 and `rustls-webpki` 0.103 (feature `ring`) as direct
+dependencies. Both are already in each consumer's lockfile. A consumer should
+also call `tls::ring_provider()` wherever it called
+`rustls::crypto::ring::default_provider()`.
+
 **What the gRPC and wire changes ask of each consumer:**
 
 - **Control Plane:** `ProtocolVersions` at `[1.1, 1.1]`; the range check and
