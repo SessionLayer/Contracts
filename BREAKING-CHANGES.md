@@ -32,6 +32,14 @@ A row accepts a change when the rule id is equal, the operation matches, and
 singleline` prints each message. Keep `<text>` as specific as the change, and
 name the work item in `<reason>`. Lines starting with `#` are comments.
 
+## Against v2.0.0-alpha.13
+
+```allow
+# W-134 follow-up: ServiceAccount.keyReference was stored and never read.
+request-property-removed | POST /v1/service-accounts | removed the request property `keyReference` | W-134: an operator's note the Control Plane stored and never used to authenticate
+request-property-removed | PUT /v1/service-accounts/{serviceAccountId} | removed the request property `keyReference` | W-134: an operator's note the Control Plane stored and never used to authenticate
+```
+
 ## Against v2.0.0-alpha.9
 
 ```allow
