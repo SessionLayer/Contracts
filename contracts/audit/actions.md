@@ -192,7 +192,9 @@ underscored, however its URL path is spelled.
 | `ca.create` | A CA configuration was created. |
 | `ca.update` | A CA configuration was updated. |
 | `ca.delete` | A CA configuration was deleted. |
-| `ca.rotate` | A CA was rotated. |
+| `ca.rotate` | A CA rotation began: a new key was stored as `incoming`. |
+| `ca.promote` | An incoming CA was promoted to `active`; the previous active CA became `outgoing`. |
+| `ca.drain` | An outgoing CA was drained to `expired` and left the trusted set. |
 | `service_account.create` | A service account was created. |
 | `service_account.update` | A service account was updated. |
 | `service_account.delete` | A service account was deleted. |

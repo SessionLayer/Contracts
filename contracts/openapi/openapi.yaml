@@ -2309,14 +2309,20 @@ paths:
       - $ref: '#/components/parameters/CaId'
     post:
       operationId: rotateCa
-      summary: Rotate a CA (admin).
+      summary: Begin rotating a CA (admin).
       description: |
-        Triggers key rotation for the CA kind of this configuration: a new
-        key is provisioned and becomes `incoming`, the current `active` row moves to
-        `outgoing` (both trusted during the overlap window), and the new key is
-        promoted to `active`. The outgoing key still verifies existing certs until it
-        expires. NEVER returns private material. Platform-RBAC gated (`ca:rotate`) +
-        audited.
+        Begins key rotation for the CA kind of this configuration: a new key is
+        provisioned (or adopted) and stored as `incoming`, and the rotation stops
+        there. Nothing signs with an `incoming` key. It is already in the kind's
+        trusted set, so `GET /v1/cas/{caKind}/public-key` lists it among
+        `trusted`. Distribute that line to every node's `TrustedUserCAKeys` (session
+        CA) or every client's `@cert-authority` entry (host CA), then promote it
+        with `POST /v1/cas/{caId}/promote`, and drain the old key with
+        `POST /v1/cas/{caId}/drain` once its certificates have expired. A kind has
+        at most one `incoming` CA: a second rotation is a `409` until the first is
+        promoted, or deleted with `DELETE /v1/cas/{caId}` to abandon it. NEVER
+        returns private material. Platform-RBAC gated (`ca:rotate`) + audited
+        (`ca.rotate`).
 
         The incoming key is provisioned in the active CA's backend unless the body
         overrides `backend`, which is how a CA is **adopted onto a key service**: the
@@ -2335,7 +2341,7 @@ paths:
               $ref: '#/components/schemas/RotateCaRequest'
       responses:
         '200':
-          description: Rotation completed; the new active CA configuration.
+          description: Rotation begun; the new `incoming` CA configuration.
           content:
             application/json:
               schema:
@@ -2349,6 +2355,98 @@ paths:
         '409':
           $ref: '#/components/responses/Problem'
         '422':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
+  /v1/cas/{caId}/promote:
+    parameters:
+      - $ref: '#/components/parameters/CaId'
+    post:
+      operationId: promoteCa
+      summary: Promote an incoming CA to active (admin).
+      description: |
+        Makes the `incoming` CA named by `caId` the kind's `active` CA, and moves
+        the current `active` CA to `outgoing`. From here on every certificate of
+        the kind is signed by the promoted key; the outgoing key stays trusted,
+        and listed by the public-key export, until it is drained.
+
+        Promote only after every node trusts the incoming key (session CA) or
+        every client trusts it (host CA). The Control Plane cannot see your
+        fleet's trust files: a certificate signed by a key a node does not trust
+        is refused at that node.
+
+        `caId` must be the kind's `incoming` CA; any other state is a `409`.
+        Platform-RBAC gated (`ca:rotate`) + audited (`ca.promote`).
+      tags:
+        - cas
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: The promoted CA configuration, now `active`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CaResource'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
+  /v1/cas/{caId}/drain:
+    parameters:
+      - $ref: '#/components/parameters/CaId'
+    post:
+      operationId: drainCa
+      summary: Drain an outgoing CA (admin).
+      description: |
+        Moves the `outgoing` CA named by `caId` to `expired`. Its key leaves the
+        kind's trusted set and the public-key export, and the Control Plane stops
+        accepting certificates it signed. Remove its line from your nodes' and
+        clients' trust files afterwards.
+
+        A drain waits until certificates the outgoing key signed can no longer
+        be valid, counted from when it became `outgoing`:
+        - session CA: the inner-leg certificate lifetime (5 minutes);
+        - host CA: the host-certificate lifetime (`sessionlayer.mtls.host-cert-ttl`,
+          1 hour by default), because Gateways keep presenting host certificates
+          the old key signed until those expire;
+        - user-facing CA: no wait, because its certificates are issued outside the
+          Control Plane and their lifetimes are unknown to it.
+
+        Earlier, a drain is a `409` naming when it is allowed. Set `force` to drain
+        at once. This is the emergency path for a key believed compromised: lock
+        the affected identities first.
+
+        `caId` must be an `outgoing` CA; any other state is a `409`. Platform-RBAC
+        gated (`ca:rotate`) + audited (`ca.drain`, with whether it was forced).
+      tags:
+        - cas
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DrainCaRequest'
+      responses:
+        '200':
+          description: The drained CA configuration, now `expired`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CaResource'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
           $ref: '#/components/responses/Problem'
         default:
           $ref: '#/components/responses/Problem'
@@ -2390,12 +2488,18 @@ paths:
       - $ref: '#/components/parameters/CaKindPath'
     get:
       operationId: getCaPublicKey
-      summary: Export an SSH CA's public key (admin).
+      summary: Export an SSH CA's public keys (admin).
       description: |
-        Returns the PUBLIC key of the active CA of one SSH kind, in the two forms
-        an operator actually needs: the DER SubjectPublicKeyInfo (base64) and the
-        OpenSSH one-line authorized-key form. Installing a node requires the
-        session CA's public key in `TrustedUserCAKeys` - without an export path
+        Returns the PUBLIC keys of one SSH kind, in the two forms an operator
+        actually needs: the DER SubjectPublicKeyInfo (base64) and the OpenSSH
+        one-line authorized-key form.
+
+        The top-level fields describe the `active` key. `trusted` lists every key
+        the kind currently trusts: the `incoming` key of a rotation in progress,
+        the `active` key, and an `outgoing` key not yet drained. That is the set a
+        node's `TrustedUserCAKeys` (session CA) or a client's `@cert-authority`
+        entries (host CA) must hold, so a rotation never refuses a session.
+        Installing a node requires the session CA's keys - without an export path
         the only source is a `SELECT` against `runtime.ca_key_material` as the
         database owner, on the path every node install must walk.
 
@@ -2421,7 +2525,7 @@ paths:
         - cas
       responses:
         '200':
-          description: The active CA's public key (public material only).
+          description: The kind's trusted public keys, active first (public material only).
           content:
             application/json:
               schema:
@@ -6567,6 +6671,20 @@ components:
             choose the key id, and on OpenBao it must pin `issuer_ref` to an issuer
             id rather than float on the mount's default.
       additionalProperties: false
+    DrainCaRequest:
+      type: object
+      title: Drain CA Request
+      description: Optional settings for draining an outgoing CA.
+      properties:
+        force:
+          type: boolean
+          default: false
+          description: |
+            Drain at once, without waiting for certificates the outgoing key
+            signed to expire. For a key believed compromised: lock the affected
+            identities first. Sessions whose certificates the drained key signed
+            are refused from then on.
+      additionalProperties: false
     CaPage:
       type: object
       title: CA Page
@@ -6584,9 +6702,11 @@ components:
       type: object
       title: CA Public Key
       description: >-
-        The active CA's PUBLIC key for one SSH kind - the material a node or a
-        client pins to verify certificates this CA issues. No private key, key
-        reference, or wrapped material appears here or can be derived from it.
+        The PUBLIC keys of one SSH kind - the material a node or a client pins
+        to verify certificates this kind's CAs issue. The top-level fields are
+        the active key; `trusted` is every key the kind trusts. No private key,
+        key reference, or wrapped material appears here or can be derived from
+        it.
       required:
         - caKind
         - algorithm
@@ -6594,6 +6714,7 @@ components:
         - publicKeySpkiDer
         - opensshPublicKey
         - fingerprint
+        - trusted
       properties:
         caKind:
           $ref: '#/components/schemas/CaKind'
@@ -6616,6 +6737,39 @@ components:
             The OpenSSH `SHA256:...` fingerprint of `opensshPublicKey`, as
             `ssh-keygen -l` prints it, so an operator can verify what they
             installed matches what the Control Plane serves.
+        trusted:
+          type: array
+          description: >-
+            Every key this kind trusts - `incoming`, `active` and `outgoing` -
+            active first. Write every `opensshPublicKey` here into the trust
+            file; a key that leaves this list after a drain can be removed.
+          items:
+            $ref: '#/components/schemas/CaTrustedKey'
+      additionalProperties: false
+    CaTrustedKey:
+      type: object
+      title: CA Trusted Key
+      description: One trusted PUBLIC key of an SSH kind, with the rotation state of its CA.
+      required:
+        - rotationState
+        - algorithm
+        - publicKeySpkiDer
+        - opensshPublicKey
+        - fingerprint
+      properties:
+        rotationState:
+          $ref: '#/components/schemas/CaRotationState'
+        algorithm:
+          $ref: '#/components/schemas/CaAlgorithm'
+        publicKeySpkiDer:
+          type: string
+          description: The public key as base64-encoded DER SubjectPublicKeyInfo.
+        opensshPublicKey:
+          type: string
+          description: The same key as a single OpenSSH authorized-key line.
+        fingerprint:
+          type: string
+          description: The OpenSSH `SHA256:...` fingerprint of `opensshPublicKey`.
       additionalProperties: false
     ServiceAccountResource:
       type: object
