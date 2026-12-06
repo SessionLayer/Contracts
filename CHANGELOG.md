@@ -141,6 +141,17 @@ paragraph now names as its third exception (`HtmlPage` response). A generated
 server gets an `OidcSignInApi` interface the Control Plane need not implement;
 these routes stay hand-written. Additive, so no `BREAKING-CHANGES.md` row.
 
+**The `vault` CA backend is described as the signer it is.** `CaBackend` no
+longer calls `vault` an integration seam with no implementation: it names the
+HashiCorp Vault and OpenBao SSH secrets engine, the public-key-only
+`POST /v1/<mount>/sign/<role>` (never `/issue`), the check of every returned
+certificate against the CA key pinned at adoption, and the
+`sessionlayer.ca.vault.*` configuration. `RotateCaRequest` documents the
+`<mount>/roles/<role>` `keyReference`, adoption as read-only, the role checks
+for the user-facing CA, and the `409` for a key service that cannot back the CA
+or a key or Vault mount that is or was another CA kind's. Descriptions only: no
+schema change, so no `BREAKING-CHANGES.md` row.
+
 **The recording container is specified.** `contracts/recording/slrec-v2.md`
 specifies SLREC2, the container in which the Gateway seals a session recording to
 the customer-held key before the recording goes to WORM storage. The bundle has
