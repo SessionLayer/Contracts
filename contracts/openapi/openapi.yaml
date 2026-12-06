@@ -2274,9 +2274,12 @@ paths:
       description: |
         Updates a CA configuration's backend/keyReference/algorithm (the `name` and
         `caKind` are immutable; `rotationState` is managed by the rotation state
-        machine, not editable here - use rotate). An algorithm/backend mismatch is
-        a `422`; a stale `version` is a `409`. Platform-RBAC gated (`ca:manage`) +
-        audited.
+        machine, not editable here - use rotate). Those fields describe the CA's
+        key, so they can be edited only on an `expired` CA: on an `incoming`,
+        `active` or `outgoing` CA, whose key is in the trusted set, an update is a
+        `409`, and rotation is the only way the key changes. An algorithm/backend
+        mismatch is a `422`; a stale `version` is a `409`. Platform-RBAC gated
+        (`ca:manage`) + audited.
       tags:
         - cas
       requestBody:

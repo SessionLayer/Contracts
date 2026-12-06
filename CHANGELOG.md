@@ -225,6 +225,9 @@ from the trusted set at once, skipping the wait for its certificates to expire
 that a drain enforces, and needed only `ca:manage`. Deleting an `incoming` CA
 abandons the rotation and needs `ca:rotate`, the permission that began it.
 Deleting the `active` CA stays refused; an `expired` CA is deleted as before.
+`PUT /v1/cas/{caId}` is a `409` on any CA whose key is in the trusted set
+(`incoming`, `active` or `outgoing`): rotation is the only way a trusted key
+changes.
 
 **A CA says when its key became trusted.** `CaResource` adds the read-only
 `trustedSince`: when the CA's key entered its kind's trusted set, which is when
