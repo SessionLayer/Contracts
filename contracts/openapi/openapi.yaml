@@ -721,6 +721,8 @@ paths:
         still holds one"; requiring the identity up front assumed the caller already
         knew the answer. A pin authenticates on its own and outlives the session it
         was created for, so one nobody has accounted for is standing access.
+        The list includes the pins the Control Plane creates automatically
+        after OTP and device-flow logins (`origin: auto`).
         Platform-RBAC gated (`user:manage`).
       tags:
         - auth
@@ -4751,6 +4753,7 @@ components:
         - identity
         - principals
         - expiresAt
+        - origin
       properties:
         id:
           type: string
@@ -4771,6 +4774,20 @@ components:
         revokedAt:
           type: string
           format: date-time
+        origin:
+          type: string
+          enum:
+            - admin
+            - auto
+          description: |
+            How the pin came to exist. `admin`: created through `POST /v1/pins`.
+            `auto`: created by the Control Plane on the authorization that
+            followed an OTP or device-flow login, for a key the user proved they
+            hold in that connection. An auto pin is bound to the login's source
+            address (a /32, or a /64 for IPv6), carries the decision's allowed
+            logins as its principals, and expires no later than the decision's
+            grant. A later login with the same key reissues it. Revoke an auto
+            pin like any other.
       additionalProperties: false
     PinList:
       type: object

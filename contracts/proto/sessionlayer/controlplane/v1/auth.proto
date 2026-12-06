@@ -147,6 +147,12 @@ message ResolveOtpRequest {
 
 message ResolveOtpResponse {
   ResolvedIdentity identity = 1;
+
+  // Set only when identity.resolved is true: a single-use pin token that lets
+  // the Gateway ask for one automatic pin in the Authorize that follows
+  // (AuthorizeRequest.pin_token, FR-AUTH-10). See that field for what it binds
+  // and how the CP uses it. A secret: never log it.
+  string pin_token = 2;
 }
 
 message BeginDeviceFlowRequest {
@@ -194,6 +200,11 @@ message PollDeviceFlowResponse {
   // The resolved identity + principal/group context. Populated (resolved = true)
   // only when status = APPROVED; otherwise resolved = false.
   ResolvedIdentity identity = 2;
+
+  // Set only when status = APPROVED: a single-use pin token, exactly as
+  // ResolveOtpResponse.pin_token. Bound to the source_ip the flow was begun
+  // with. A secret: never log it.
+  string pin_token = 3;
 }
 
 enum DeviceFlowStatus {
