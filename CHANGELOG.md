@@ -187,6 +187,15 @@ The byte format is frozen once a release writes it. The authenticity rules form 
 separate profile that can gain verdicts without a new magic. An example is anchoring
 an incomplete prefix by a header digest that the Control Plane records up front.
 
+**The recording container has its conformance vectors.**
+`contracts/recording/vectors/` holds the Section 16 vector set: the manifest
+`slrec2-vectors.json` and the objects over 64 KiB in `objects/`. The Gateway's
+writer generated them, with randomness injected; an independent reader accepted
+every vector, and an independent writer reproduced every one that has writer
+`inputs` byte for byte. Section 16.2 now says how a case with no object (HPKE,
+nonce table, key canonicalisation, hedge tag), or with more than one object or key
+set, appears in the manifest.
+
 `VERSIONING.md` and both READMEs now list the recording container as a contract.
 It is versioned by its magic, not negotiated. A reader keeps reading a format for
 as long as objects in it can be within retention.

@@ -1903,6 +1903,27 @@ The manifest is a JSON object [RFC8259]:
    "first_data_nonce_hex", "final_nonce_hex", "final_aad_hex"}
   ```
 
+- **Vectors without an object.** A case that checks a derivation rather than a
+  reader outcome has no `object_b64` or `object_file`, no `reader_keys` and no
+  `cp_record`. It has a `kind` and, except for `writer-only`, a `data` member:
+
+  | `kind` | Cases | `data` |
+  |---|---|---|
+  | `hpke` | `hpke-rfc-keys` | `key` (a `keys` entry), `enc_hex`, `ct_hex`, `info_hex`, `pt_hex`, `shared_secret_hex`, `key_hex`, `base_nonce_hex` |
+  | `nonce-table` | `frame-nonces` | an array of `{index, type, nonce_hex, aad_hex}` |
+  | `kid` | `kid-compressed-spki` | `key` (a public-only `keys` entry) and the `kid_hex` it maps to |
+  | `hedge-tag1` | `writer-hedge-tag1` | `gateway_id`, `sk_hedge_seed_hex` (the 32-byte Ed25519 seed), `tag1_hex`, `signature_hex`, `hedge_secret_hex` |
+  | `writer-only` | `writer-unreadable` | none: the vector has `inputs`, and `expected` is `{"object": null, "record": {...}}`, the values the writer reports |
+
+  A vector without `kind` has an object.
+- **Cases with more than one object or key set** become one vector each:
+  - `writer-hedge` is `complete-basic` with `writer-hedge-counter` (`counter = 1`)
+    and `writer-hedge-recording-id` (another `recording_id`);
+  - `kid-dual-wrap` is the `["A", "B"]` case, and `kid-dual-wrap-only-b` the
+    `["B"]` case.
+- **`A-explicit-tag` and `kid-noncanonical-der`** are absent while the generator's
+  DER encoder produces only canonical encodings.
+
 ### 16.3 Obligations
 
 - **Readers.** Every reader MUST run every vector, with local limits disabled:
