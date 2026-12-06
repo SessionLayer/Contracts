@@ -7,6 +7,9 @@ and `contracts/VERSIONING.md` for what each number means and how it moves.
 
 ## Unreleased - the REST contract becomes OpenAPI 1.0.0, the recording container is specified, and every peer negotiates
 
+`v2.0.0-alpha.14` was cut from an unmerged branch by mistake; do not vendor it.
+`v2.0.0-alpha.15` supersedes it.
+
 `info.version` moves from `0.1.0` to `1.0.0`: this is the REST contract the 1.0
 components ship with. Before freezing it, this change takes out what could never
 work, makes the token endpoint an OAuth endpoint that OAuth clients can talk to,
