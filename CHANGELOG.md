@@ -78,7 +78,8 @@ Linkage is the check, and a verifier starts at the oldest retained row, not at
 **The audit action list is part of the contract.** `contracts/audit/actions.md`
 is the closed list of `action` values, including ten the Control Plane emitted
 but the documentation never listed, the closed `sftp.*` family with
-`sftp.audit_incomplete`, and the reserved `audit.checkpoint`.
+`sftp.audit_incomplete`, the reserved `audit.checkpoint`, and `recording.reap`,
+written when the Control Plane fails a recording that no Gateway will finalize.
 
 **Breaking changes now need a reviewed acceptance.** `scripts/openapi-breaking.py`
 diffs the spec against the last release tag with a pinned `oasdiff` and fails on

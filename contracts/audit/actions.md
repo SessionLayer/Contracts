@@ -128,6 +128,7 @@ connect creates, and the one the mandatory review refers to.
 | `recording.legal_hold` | A legal hold was placed or released. |
 | `recording.delete` | A governance delete erased the encrypted object. |
 | `recording.prune` | Retention pruned an expired recording. |
+| `recording.reap` | A recording no Gateway will finalize was marked `failed`: its session ended without a finalize, or its Gateway stopped holding the session. The detail's `reason` is `session_ended_without_finalize` or `session_lost`. |
 
 ## In-session channel activity
 
