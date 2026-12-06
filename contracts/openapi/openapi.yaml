@@ -127,7 +127,8 @@ tags:
   - name: breakglass
     description: >-
       Break-glass credential management & activation review.
-      Register FIDO2 `sk-ecdsa` public keys / issue single-use offline codes
+      Register FIDO2 security-key (`sk-ecdsa`, `sk-ssh-ed25519`) public keys /
+      issue single-use offline codes
       (platform-RBAC gated `breakglass:manage`); list activations and record the
       mandatory post-hoc review. Audited.
   - name: rules
@@ -1602,7 +1603,12 @@ paths:
       operationId: registerBreakglassCredential
       summary: Register a break-glass FIDO2 key (admin).
       description: |
-        Registers a break-glass FIDO2 `sk-ecdsa` PUBLIC key.
+        Registers a break-glass FIDO2 security-key PUBLIC key:
+        `sk-ecdsa-sha2-nistp256@openssh.com` or `sk-ssh-ed25519@openssh.com`.
+        Generate it with `ssh-keygen -O verify-required` and without
+        `-O no-touch-required`: the Gateway accepts a break-glass signature only
+        when the authenticator asserted both user presence and user
+        verification, so a key that cannot assert both never authenticates.
         Attestation is not required - an admin vouches for the key; only PUBLIC
         material and the SHA-256 fingerprint are stored. Platform-RBAC gated
         (`breakglass:manage`) + audited.
@@ -5801,7 +5807,9 @@ components:
     RegisterBreakglassCredentialRequest:
       type: object
       title: Register Break-glass Credential Request
-      description: Registers a break-glass FIDO2 sk-ecdsa PUBLIC key. Public material only.
+      description: >-
+        Registers a break-glass FIDO2 security-key PUBLIC key. Public material
+        only.
       required:
         - publicKey
         - identity
@@ -5810,7 +5818,11 @@ components:
         publicKey:
           type: string
           format: byte
-          description: The OpenSSH sk-ecdsa-sha2-nistp256 wire pubkey blob (base64). PUBLIC.
+          description: >-
+            The OpenSSH `sk-ecdsa-sha2-nistp256@openssh.com` or
+            `sk-ssh-ed25519@openssh.com` wire public-key blob (base64): the
+            second field of the `.pub` line. Any other key type is a `400`.
+            PUBLIC.
         identity:
           type: string
           description: The break-glass operator identity this key resolves to.

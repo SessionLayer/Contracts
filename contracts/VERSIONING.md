@@ -272,13 +272,14 @@ lock + generation counter (no join method is a standing bypass). Join-token
 **The access-models surface** (JIT + break-glass) spans three changes:
 
 1. **`OuterLegAuth` carries two break-glass RPCs** - `ResolveBreakglassKey` (a
-   registered FIDO2 `sk-ecdsa` PUBLIC key) and `ResolveBreakglassCode` (a
-   pre-issued single-use offline code) - the **IdP-independent** break-glass
-   authentication path (FIDO2 primary, offline codes fallback). Both are on
-   the identity/session (mTLS-required) tier, authenticate only (resolve
-   credential → `{identity, principals}` + a single-use `breakglass_token`),
-   and fail generically (`resolved = false`, no token) so the surface
-   discloses no existence. The `code` is a secret (never logged).
+   registered FIDO2 `sk-ecdsa` or `sk-ssh-ed25519` PUBLIC key) and
+   `ResolveBreakglassCode` (a pre-issued single-use offline code) - the
+   **IdP-independent** break-glass authentication path (FIDO2 primary, offline
+   codes fallback). Both are on the identity/session (mTLS-required) tier,
+   authenticate only (resolve credential → `{identity, principals}` + a
+   single-use `breakglass_token`), and fail generically (`resolved = false`,
+   no token) so the surface discloses no existence. The `code` is a secret
+   (never logged).
 2. **`AuthorizeRequest` carries `breakglass_token` (field 8).** Present only
    on a break-glass connect: the CP consumes it atomically, creates the
    `breakglass_activation`, fires the high-priority alert (on use), forces

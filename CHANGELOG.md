@@ -127,6 +127,19 @@ invalidated (a later sign-in whose groups could not be captured) is `stale`, and
 its `staleAt` is the invalidation when that came before the TTL expiry. Wording
 only: no schema changed.
 
+**Break-glass takes `sk-ssh-ed25519` keys and requires user verification.**
+`POST /v1/breakglass/credentials` accepts an `sk-ssh-ed25519@openssh.com` key
+besides `sk-ecdsa-sha2-nistp256@openssh.com`; any other type is a `400`, as
+before. The Gateway now refuses a break-glass signature whose FIDO flags do not
+assert both user presence and user verification, so a break-glass key must be
+generated with `ssh-keygen -O verify-required` and without
+`-O no-touch-required`. A key registered without user verification can no
+longer authenticate break-glass: re-generate and re-register it before
+upgrading. The `ResolveBreakglassKey` comment in `auth.proto` now says what the
+Gateway checks before calling it, and no longer says that user presence goes
+unchecked server-side. No field, type, number or bound changes, and the set of
+accepted requests only grows, so `BREAKING-CHANGES.md` needs no row.
+
 **Pins can be revoked by identity.** `DELETE /v1/pins?identity=` revokes every
 live pin of one identity and answers with how many (`PinRevocation`):
 offboarding is an admin revoke-by-identity, and until now it took one
@@ -391,11 +404,14 @@ so the consumers that run it on their vendored copy check the same baseline.
   generation mismatch; the inbound limit at 4 MiB; the omitted counts in the
   finalize audit detail; store `requested_login`/`requested_node` with the
   device flow and show them, escaped, on the confirmation page; run
-  `contracts/lint.sh` before `mvnw verify`.
+  `contracts/lint.sh` before `mvnw verify`; register and resolve
+  `sk-ssh-ed25519` break-glass keys.
 - **Gateway:** advertise `[1.1, 1.1]`; negotiate before using every new
   channel; end a session at its deadline under every mode; bound the two
   audit lists; send the parsed target in `BeginDeviceFlow`; vendor and run
-  both negotiation vector files and the decision-context golden.
+  both negotiation vector files and the decision-context golden; accept an
+  `sk-ssh-ed25519` break-glass key, and refuse a break-glass signature that
+  does not assert both user presence and user verification.
 - **Agent:** advertise gRPC `[1.1, 1.1]`; vendor `handshake.proto` and call
   `Negotiate` before enroll and renew; exit 3 on `GENERATION_MISMATCH`; bound
   inbound frames by the negotiated `max_frame_bytes` before buffering them;
