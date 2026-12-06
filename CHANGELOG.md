@@ -228,6 +228,9 @@ Deleting the `active` CA stays refused; an `expired` CA is deleted as before.
 `PUT /v1/cas/{caId}` is a `409` on any CA whose key is in the trusted set
 (`incoming`, `active` or `outgoing`): rotation is the only way a trusted key
 changes.
+The `409` that refuses an early drain carries `drainableAt`, an RFC 9457
+extension member, so a client can show when the drain is allowed without
+parsing `detail`.
 
 **A CA says when its key became trusted.** `CaResource` adds the read-only
 `trustedSince`: when the CA's key entered its kind's trusted set, which is when

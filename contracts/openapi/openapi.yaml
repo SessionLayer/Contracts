@@ -2451,8 +2451,8 @@ paths:
         - user-facing CA: no wait, because its certificates are issued outside the
           Control Plane and their lifetimes are unknown to it.
 
-        Earlier, a drain is a `409` naming when it is allowed. Set `force` to drain
-        at once. This is the emergency path for a key believed compromised: lock
+        Earlier, a drain is a `409` naming when it is allowed, in `detail` and in
+        the problem's `drainableAt` member. Set `force` to drain at once. This is the emergency path for a key believed compromised: lock
         the affected identities first.
 
         `caId` must be an `outgoing` CA; any other state is a `409`. Platform-RBAC
@@ -4696,6 +4696,13 @@ components:
           type: string
           format: uri-reference
           description: A URI reference identifying the specific occurrence.
+        drainableAt:
+          type: string
+          format: date-time
+          description: |
+            Only on the `409` from `POST /v1/cas/{caId}/drain` that refuses an
+            early drain: when the drain becomes allowed. The same time is in
+            `detail`, for people.
       additionalProperties: true
     HealthStatus:
       type: object
