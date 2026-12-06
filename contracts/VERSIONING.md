@@ -1,7 +1,7 @@
 # SessionLayer - Protocol & API Versioning Policy
 
-This document is the authoritative statement of how the three cross-repo
-contracts are versioned and how compatibility is maintained.
+This document is the authoritative statement of how the cross-repo contracts
+are versioned and how compatibility is maintained.
 
 > **Why this matters.** SessionLayer components are released independently
 > (OSS; mixed-version fleets are normal). A CP upgrade MUST NOT force a
@@ -10,17 +10,25 @@ contracts are versioned and how compatibility is maintained.
 
 ---
 
-## 1. The three contracts
+## 1. The contracts
 
 | Contract | Location | Versioning mechanism | Negotiated at runtime? |
 |---|---|---|---|
 | **CP ↔ Gateway gRPC** | `contracts/proto/` | `ProtocolVersion{major,minor}` exchanged via the `Handshake` service | **Yes** - `Handshake.Negotiate` at connect |
 | **Agent ↔ Gateway wire** | `contracts/wire/` | `ProtocolVersion{major,minor}` in the connection preface | **Yes** - wire handshake at connect (spec: `wire/agent-gateway-v1.md`) |
 | **REST / OpenAPI** | `contracts/openapi/` | URI path version (`/v1`) | No - client selects the URI major version |
+| **Session recording container** | `contracts/recording/` | Magic string at the start of every object (`SLREC2`) | No - a stored format; readers dispatch on the magic (spec: `recording/slrec-v2.md`) |
 
-All three share the same **`ProtocolVersion`** notion of `major.minor`
-(defined once in `proto/.../common.proto` and mirrored by the wire preface and
-the OpenAPI `ProtocolVersionRange` schema).
+The three runtime contracts share the same **`ProtocolVersion`** notion of
+`major.minor` (defined once in `proto/.../common.proto` and mirrored by the wire
+preface and the OpenAPI `ProtocolVersionRange` schema).
+
+The recording container is the exception. It is written once and read for as
+long as retention lasts, by readers released years after the writer. The N-1
+window in §4 therefore does not apply to it. Each format version has its own
+magic, and a magic is never reused. A reader keeps reading every format version
+a released Gateway has written, for as long as any object of that version can
+still be within retention. `recording/slrec-v2.md` §14 states the rules.
 
 ---
 

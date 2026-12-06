@@ -5,6 +5,71 @@ version here is a **bundle tag** for this repo, independent of (but mapped
 against) the three sub-contracts' own versions - see `README.md` "Tag scheme"
 and `contracts/VERSIONING.md` for what each number means and how it moves.
 
+## Unreleased - a recording says whether it is whole, and which key opens it
+
+`contracts/recording/slrec-v2.md` specifies SLREC2, the container in which the
+Gateway seals a session recording to the customer-held key before the recording
+goes to WORM storage. The bundle has not specified this format until now. It is the
+longest-lived thing the platform writes: objects are read years after the Gateway
+that wrote them has been replaced. The pre-1.0 format, SLREC1, was defined only by
+its three implementations, and they disagree about which header bytes they check.
+SLREC2 gets a new magic, so a 1.0 reader reports an SLREC1 object as unsupported,
+not as tampered.
+
+SLREC2 closes five defects of the pre-1.0 format.
+
+- **Truncation.** Nothing marked the end of an SLREC1 object, so one cut at a frame
+  boundary still decrypted cleanly. Every SLREC2 object now ends in one
+  authenticated final frame. That frame carries the capture status, the plaintext
+  length and the hash-chain head, and an object without it is reported as
+  INCOMPLETE.
+- **Write failures.** When a write failed, for example at the object-size cap, the
+  SLREC1 writer had already used up a frame index. The next frame then landed out
+  of sequence, and every reader rejects the recording at that frame. The SLREC2
+  writer reserves room for the final frame and checks the budget before it seals,
+  and it ends a failed capture with an authenticated TRUNCATED status. A capture
+  that stops early now gives a readable, verifiable prefix.
+- **Key identity.** SLREC1 objects did not say which customer key they need. SLREC2
+  carries a key ID (the SHA-256 of the canonical public key), binds it into the key
+  derivation and the key wrap, and forbids readers to try several keys.
+- **Header authentication.** SLREC1 left the algorithm byte, the reserved byte and
+  the length fields unauthenticated. In SLREC2 the key wrap authenticates every
+  header byte before the wrapped key. Readers reject an unknown algorithm or a
+  non-zero flag as unsupported.
+- **Authenticity.** The format is public-key encryption, so anyone holding the
+  customer public key can build a well-formed object. SLREC2 makes the Control
+  Plane's recorded content digest the authenticity check, and requires readers to
+  apply it whenever they have the record.
+
+The specification also covers:
+
+- writer and reader algorithms whose check order is normative, so every object
+  has exactly one outcome;
+- a stable error taxonomy;
+- a threat table;
+- the asciicast v2 profile of the payload, including how exec, SFTP, SCP, port
+  forwarding and X11 appear in it;
+- the format and the cases of a shared test-vector file. The Gateway's writer
+  generates that file, and all three readers run it.
+
+`VERSIONING.md` and both READMEs now list the recording container as a contract.
+It is versioned by its magic, not negotiated, and a reader keeps reading a format
+for as long as objects in it can be within retention.
+
+Two contract changes the specification depends on are deliberately left out of this
+entry, so that this bump touches no generated code:
+
+- `RecordingResource` does not expose the content digest or the key ID. Until an
+  additive OpenAPI change adds them, a reader without `audit:read` cannot anchor a
+  recording.
+- The customer-key endpoint must start refusing non-canonical keys, so that its
+  published fingerprint equals the key ID.
+
+A MINOR bump when released: it adds a contract. No proto, OpenAPI or wire
+definition moves, and no consumer's generated code changes. The gRPC protocol stays
+`1.1`, the wire protocol `1.0`, the OpenAPI URI major `v1`, and `info.version`
+`0.1.0`.
+
 ## v0.3.1 - the comments say only what the schema cannot
 
 A `PATCH` by this repo's own rule: contract-repo-only changes with no effect on any
