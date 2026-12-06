@@ -91,6 +91,16 @@ but the documentation never listed, the closed `sftp.*` family with
 `sftp.audit_incomplete`, the reserved `audit.checkpoint`, and `recording.reap`,
 written when the Control Plane fails a recording that no Gateway will finalize.
 
+**The Control Plane recomputes its audit chain on request.**
+`GET /v1/audit-chain/verification` recomputes each row's `recordHash` from its
+content and checks the linkage, from the oldest retained row or from a
+checkpoint (`fromSeq` with the `recordHash` recorded for it), at most `maxRows`
+rows per call, and answers `AuditChainVerification`: whether the walk verified,
+whether it reached the head, the first and last rows it walked, and on a break
+the row and the reason. A next page starts from the previous page's head.
+Gated on an unscoped `audit:read`, like the chain fields, and audited as the new
+action `audit.verify`. Additive, so no `BREAKING-CHANGES.md` row.
+
 **Breaking changes now need a reviewed acceptance.** `scripts/openapi-breaking.py`
 diffs the spec against the last release tag with a pinned `oasdiff` and fails on
 any break that `BREAKING-CHANGES.md` does not accept, or on an acceptance that
