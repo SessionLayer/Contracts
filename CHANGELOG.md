@@ -256,6 +256,16 @@ ranges. The negotiation vectors are JSON
 for the Gateway and the Agent to vendor and run. The conformance docs stop
 naming one repo's error type and a `gen/` directory that does not exist.
 
+**The device-flow confirmation can name the SSH target.**
+`BeginDeviceFlowRequest` gains `requested_login` (field 2) and
+`requested_node` (field 3): the login and node the Gateway parsed from the SSH
+user name. The Control Plane's verification page now makes the user approve
+explicitly, and on a shared NAT or VPN the SSH client's address is the user's
+own, so the address alone cannot tell the user's login from an attacker's
+(RFC 8628 §5.4). The target can. Both fields are display-only: the Control
+Plane shows them and never authorizes by them. A Gateway that does not send
+them leaves the target shown as unknown.
+
 **`gateway-relay-v1` is EXPERIMENTAL.** Both ends are the Gateway, and it is
 outside the compatibility promise; it may change in any minor release.
 
@@ -271,11 +281,13 @@ so the consumers that run it on their vendored copy check the same baseline.
   ranges that span majors; field 18 anchored at session start, with
   `grant_expiry` capped by it; the `AgentIdentityRefusal` trailer on a
   generation mismatch; the inbound limit at 4 MiB; the omitted counts in the
-  finalize audit detail; run `contracts/lint.sh` before `mvnw verify`.
+  finalize audit detail; store `requested_login`/`requested_node` with the
+  device flow and show them, escaped, on the confirmation page; run
+  `contracts/lint.sh` before `mvnw verify`.
 - **Gateway:** advertise `[1.1, 1.1]`; negotiate before using every new
   channel; end a session at its deadline under every mode; bound the two
-  audit lists; vendor and run both negotiation vector files and the
-  decision-context golden.
+  audit lists; send the parsed target in `BeginDeviceFlow`; vendor and run
+  both negotiation vector files and the decision-context golden.
 - **Agent:** advertise gRPC `[1.1, 1.1]`; vendor `handshake.proto` and call
   `Negotiate` before enroll and renew; exit 3 on `GENERATION_MISMATCH`; bound
   inbound frames by the negotiated `max_frame_bytes` before buffering them;
