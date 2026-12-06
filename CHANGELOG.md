@@ -171,6 +171,20 @@ Gateway checks before calling it, and no longer says that user presence goes
 unchecked server-side. No field, type, number or bound changes, and the set of
 accepted requests only grows, so `BREAKING-CHANGES.md` needs no row.
 
+**A break-glass key used without its PIN or touch is audited and alerted on.**
+`ResolveBreakglassKeyRequest` gains `optional uint32 sk_flags = 4`, the FIDO
+flags of the client's verified signature. The Control Plane mints a break-glass
+token only when the key is registered and `sk_flags` asserts both user presence
+and user verification. A registered key presented without them is refused,
+audited as `breakglass.resolve` `denied` with reason `user_verification_missing`
+or `user_presence_missing`, and raises a security alert: it is what a stolen
+authenticator looks like. The Gateway reports the flags, still asks the Control
+Plane about a break-glass key whose flags it refuses, and refuses that login
+itself whatever the answer. An unknown key gets the same generic refusal as
+before, so nothing discloses which keys are registered. Additive on the wire,
+but the Control Plane now refuses break-glass from a Gateway that does not send
+`sk_flags`: upgrade Gateways before the Control Plane.
+
 **Pins can be revoked by identity.** `DELETE /v1/pins?identity=` revokes every
 live pin of one identity and answers with how many (`PinRevocation`):
 offboarding is an admin revoke-by-identity, and until now it took one
@@ -480,13 +494,17 @@ also call `tls::ring_provider()` wherever it called
   finalize audit detail; store `requested_login`/`requested_node` with the
   device flow and show them, escaped, on the confirmation page; run
   `contracts/lint.sh` before `mvnw verify`; register and resolve
-  `sk-ssh-ed25519` break-glass keys.
+  `sk-ssh-ed25519` break-glass keys; mint a break-glass token only when
+  `sk_flags` asserts user presence and user verification, and audit and alert
+  on a registered key presented without them.
 - **Gateway:** advertise `[1.1, 1.1]`; negotiate before using every new
   channel; end a session at its deadline under every mode; bound the two
   audit lists; send the parsed target in `BeginDeviceFlow`; vendor and run
   both negotiation vector files and the decision-context golden; accept an
   `sk-ssh-ed25519` break-glass key, and refuse a break-glass signature that
-  does not assert both user presence and user verification.
+  does not assert both user presence and user verification; send `sk_flags` in
+  `ResolveBreakglassKeyRequest`, and still resolve a break-glass key whose flags
+  are refused (so the Control Plane can audit it) while refusing that login.
 - **Agent:** advertise gRPC `[1.1, 1.1]`; vendor `handshake.proto` and call
   `Negotiate` before enroll and renew; exit 3 on `GENERATION_MISMATCH`; bound
   inbound frames by the negotiated `max_frame_bytes` before buffering them;
