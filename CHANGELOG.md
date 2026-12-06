@@ -117,6 +117,20 @@ offboarding is an admin revoke-by-identity, and until now it took one
 `pin.revoke`, like the single revoke. Additive, so no `BREAKING-CHANGES.md`
 row.
 
+**The OIDC sign-in endpoints are in the contract.** The Control Plane served
+five routes the document did not describe: the device sign-in page and its form
+(`GET`/`POST /v1/auth/verify`), the confirmation form
+(`POST /v1/auth/verify/confirm`), the OIDC redirect URI (`GET /v1/auth/callback`)
+and the OIDC Back-Channel Logout receiver (`POST /v1/auth/backchannel-logout`).
+They are listed under the new `oidc-sign-in` tag, each with an explicit
+`x-stability-level`: the verification page and the redirect URI, which people and
+identity providers are given, are `stable`; the two forms, which only the
+Control Plane's own pages post, and back-channel logout, experimental in 1.0, are
+`alpha`. The pages answer with HTML, errors included, which the `Errors`
+paragraph now names as its third exception (`HtmlPage` response). A generated
+server gets an `OidcSignInApi` interface the Control Plane need not implement;
+these routes stay hand-written. Additive, so no `BREAKING-CHANGES.md` row.
+
 **The recording container is specified.** `contracts/recording/slrec-v2.md`
 specifies SLREC2, the container in which the Gateway seals a session recording to
 the customer-held key before the recording goes to WORM storage. The bundle has
