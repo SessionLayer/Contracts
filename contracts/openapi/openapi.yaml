@@ -4194,6 +4194,103 @@ paths:
           $ref: '#/components/responses/Problem'
         default:
           $ref: '#/components/responses/Problem'
+  /v1/audit-chain/verification:
+    get:
+      operationId: verifyAuditChain
+      summary: Verify the audit hash chain by recomputing it (admin).
+      description: |
+        Recomputes each row's `recordHash` from its content, in `seq` order, and
+        checks that each row's `prevHash` is the `recordHash` of the row before
+        it and that `occurredAt` never decreases along the chain. Every row is
+        walked: a row without a hash is a failure, never skipped. This is the
+        content check a linkage walk over `GET /v1/audit-events` cannot make:
+        the canonical encoding the hash covers is the Control Plane's own and is
+        not part of this contract.
+
+        Without `fromSeq` the walk starts at the oldest retained row and checks
+        that start. Retention drops whole old partitions, and each prune writes
+        an `audit.prune` row into the chain naming the oldest row it left; the
+        oldest retained row must be that boundary or, if nothing was ever
+        pruned, the first row ever written. Rows removed from the start of the
+        chain any other way fail as `prune_boundary_mismatch`. With `fromSeq`
+        and `recordHash` the walk starts at a checkpoint instead: the row at
+        `fromSeq` must exist and recompute to `recordHash`, a value recorded
+        earlier and kept somewhere the platform cannot write. `anchor` says
+        which start was checked.
+
+        One call walks at most `maxRows` rows. When `complete` is false and
+        `valid` is true, verify the next page from this page's head:
+        `fromSeq=head.seq` and `recordHash=head.recordHash`. Consecutive pages
+        share their boundary row, so a run of pages is one walk.
+
+        One verification runs at a time on each Control Plane replica; a call
+        made while one is running is a `429`. Retry later.
+
+        What it cannot show. A truncated tail still verifies, so it cannot show
+        that the newest rows were not removed. And the hash is not keyed: anyone
+        holding the Control Plane's runtime database credential can append rows
+        that chain correctly, and the database owner can rewrite the chain from
+        a point on. Forward every event off the platform as it is written, and
+        keep checkpoints where the platform cannot write: the newest row's `seq`
+        and `recordHash` at a regular interval, and the boundary of each
+        `audit.prune` row after each prune.
+
+        A broken chain is a `200` with `valid: false`, not an error.
+        Platform-RBAC gated: an unscoped `audit:read` binding only, as for the
+        chain fields of `AuditEventResource`, because a walk reveals rows and
+        sequence numbers a scoped reader may not see; a scoped reader gets
+        `403`. Audited (`audit.verify`).
+      tags:
+        - audit-events
+      parameters:
+        - name: fromSeq
+          in: query
+          required: false
+          description: >-
+            Start at the first chained row whose `seq` is at least this. Without
+            `recordHash` that row's `prevHash` is taken as given; with it, the
+            row must have exactly this `seq`. Omit to start at the oldest
+            retained row.
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+        - name: recordHash
+          in: query
+          required: false
+          description: >-
+            The `recordHash` recorded earlier for the row at `fromSeq`: a
+            checkpoint, or the previous page's `head.recordHash`. Lowercase hex.
+            Requires `fromSeq`.
+          schema:
+            type: string
+            pattern: '^[0-9a-f]{64}$'
+        - name: maxRows
+          in: query
+          required: false
+          description: The most rows this call walks.
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 50000
+            default: 10000
+      responses:
+        '200':
+          description: >-
+            The walk ran. `valid` says whether every row it reached verified.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditChainVerification'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '429':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/audit-events:
     get:
       operationId: searchAuditEvents
@@ -8074,8 +8171,132 @@ components:
           description: >-
             This row's chain hash, lowercase hex. Recomputing it independently
             requires reproducing the server's canonical encoding of the event
-            byte-for-byte, which this contract does not specify; over the API the
-            reliable check is linkage. Unscoped `audit:read` only.
+            byte-for-byte, which this contract does not specify: over this
+            resource the reliable check is linkage, and
+            `GET /v1/audit-chain/verification` has the Control Plane recompute
+            it. Unscoped `audit:read` only.
+      additionalProperties: false
+    AuditChainVerification:
+      type: object
+      title: Audit Chain Verification
+      description: The result of one page of an audit chain walk.
+      required:
+        - valid
+        - complete
+        - rowsVerified
+        - anchor
+      properties:
+        valid:
+          type: boolean
+          description: >-
+            The start of the walk checked out (see `anchor`), and every row the
+            walk reached recomputed to its `recordHash`, named the row before it
+            as its `prevHash`, and has an `occurredAt` no earlier than that row's.
+        complete:
+          type: boolean
+          description: >-
+            The walk reached the newest row of the chain as of this read. False
+            when it stopped at `maxRows` or at a failure.
+        rowsVerified:
+          type: integer
+          format: int64
+          minimum: 0
+          description: How many rows verified, counting from the first.
+        anchor:
+          type: string
+          enum:
+            - genesis
+            - prune_boundary
+            - checkpoint
+            - none
+          description: >-
+            How the start of the walk was checked. `genesis`: the first row
+            walked is the first row ever written (its `prevHash` is 64 zeroes).
+            `prune_boundary`: it is the oldest row the newest `audit.prune` row
+            left. `checkpoint`: it matched the given `fromSeq` and `recordHash`.
+            `none`: `fromSeq` was given without `recordHash`, so its `prevHash`
+            was taken as given.
+        first:
+          $ref: '#/components/schemas/AuditChainRow'
+        head:
+          $ref: '#/components/schemas/AuditChainRow'
+        failure:
+          $ref: '#/components/schemas/AuditChainFailure'
+      additionalProperties: false
+    AuditChainRow:
+      type: object
+      title: Audit Chain Row
+      description: >-
+        One row's place in the chain. As `first`, the row the walk started at;
+        absent when the walk reached no row. As `head`, the last row that
+        verified, and the anchor of the next page; absent when none verified.
+      required:
+        - auditEventId
+        - seq
+        - occurredAt
+        - prevHash
+        - recordHash
+      properties:
+        auditEventId:
+          type: string
+          format: uuid
+        seq:
+          type: integer
+          format: int64
+        occurredAt:
+          type: string
+          format: date-time
+        prevHash:
+          type: string
+        recordHash:
+          type: string
+      additionalProperties: false
+    AuditChainFailure:
+      type: object
+      title: Audit Chain Failure
+      description: >-
+        Where and why the walk stopped. Present only when `valid` is false;
+        rows after this one were not checked.
+      required:
+        - reason
+      properties:
+        reason:
+          type: string
+          enum:
+            - record_hash_mismatch
+            - prev_hash_mismatch
+            - occurred_at_decreasing
+            - seq_not_increasing
+            - unchained_row
+            - checkpoint_mismatch
+            - checkpoint_not_found
+            - prune_boundary_mismatch
+          description: >-
+            `record_hash_mismatch`: the row's content does not recompute to its
+            `recordHash`, so the row was altered. `prev_hash_mismatch`: the
+            row's `prevHash` is not the previous row's `recordHash`, so a row
+            between them was removed or the order changed.
+            `occurred_at_decreasing`: the row's `occurredAt` is earlier than the
+            previous row's; the Control Plane never writes that, so the row was
+            appended or altered outside it. `seq_not_increasing`: two rows share
+            a `seq` or are out of order. `unchained_row`: the row has no
+            `prevHash` or no `recordHash`. `checkpoint_mismatch`: the row at
+            `fromSeq` does not recompute to the given `recordHash`.
+            `checkpoint_not_found`: no row has `seq` equal to `fromSeq`.
+            `prune_boundary_mismatch`: the oldest retained row is not the
+            boundary the newest `audit.prune` row recorded or, with no
+            `audit.prune` row, not the first row ever written, so rows were
+            removed from the start of the chain other than by retention.
+        auditEventId:
+          type: string
+          format: uuid
+          description: >-
+            The row the walk stopped at. Absent for `checkpoint_not_found`, and
+            for `prune_boundary_mismatch` when the chain is empty.
+        seq:
+          type: integer
+          format: int64
+          description: That row's `seq`.
       additionalProperties: false
     AuditEventPage:
       type: object

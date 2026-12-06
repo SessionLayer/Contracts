@@ -64,7 +64,7 @@ Rows are machine-read: the first cell of every table row below is one action.
 
 | Action | Emitted when |
 |---|---|
-| `authz.decision` | A connect-time data-plane decision was made: `success` on allow, `denied` on deny. An allow carries the full snapshot: node, labels, capabilities, access model, source IP and correlation id. The detail's `group_membership` says how current the identity's IdP groups were (`fresh`, `stale`, `missing` or `machine`), `group_membership_unknown_deny` is `true` on a deny that only unknown membership caused, `group_membership_unknown_limit` is `true` on an allow whose session limits applied only because membership was unknown, and `group_membership_unknown_ignored` is `true` on a break-glass decision made while membership was unknown. |
+| `authz.decision` | A connect-time data-plane decision was made: `success` on allow, `denied` on deny. An allow carries the full snapshot: node, labels, capabilities, access model, source IP and correlation id. A deny carries its `reason`; when the reason is `LOCKED`, the detail's `lock_id` is the id of the lock that denied it, its `id` in `GET /v1/locks`. The detail's `group_membership` says how current the identity's IdP groups were (`fresh`, `stale`, `missing` or `machine`), `group_membership_unknown_deny` is `true` on a deny that only unknown membership caused, `group_membership_unknown_limit` is `true` on an allow whose session limits applied only because membership was unknown, and `group_membership_unknown_ignored` is `true` on a break-glass decision made while membership was unknown. |
 | `platform.authz` | A platform-RBAC permission check ran; the permission is the subject. |
 | `session.sign` | A session certificate was signed for an allowed connection. |
 | `session.end` | A session ended; the end reason is in the detail. |
@@ -222,6 +222,13 @@ underscored, however its URL path is spelled.
 |---|---|
 | `audit.search` | Someone searched the audit stream; the query dimensions are in the detail. |
 | `audit.get` | Someone read one audit event. |
+| `audit.verify` | Someone verified the audit hash chain (`GET /v1/audit-chain/verification`). The outcome is `success` when every row walked verified and `failure` when the walk found a break; the detail carries the range walked and, on a failure, its reason and row. |
+
+## Audit retention
+
+| Action | Emitted when |
+|---|---|
+| `audit.prune` | Retention dropped audit partitions older than its cutoff. The database owner's prune function (`runtime.audit_prune_before`) writes this row into the chain itself, with actor `db:<role>` for the database role that ran it. The detail carries `cutoff`, `retention_days`, `dropped` (the partition names, comma-separated) and the boundary the oldest remaining row must match: `boundary_seq`, `boundary_prev_hash` and `boundary_record_hash`. All three are empty when no older row remains, and this row is then the oldest. A verification that starts at the oldest retained row checks it against the newest `audit.prune` row. |
 
 ## Reserved
 
