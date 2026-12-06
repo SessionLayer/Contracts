@@ -423,6 +423,12 @@ token from the resolution that authenticated the connection.
   A bad token or fingerprint creates no pin and never changes the decision.
 - **What admins see.** `PinResource` gains `origin` (`admin` or `auto`), and
   the `pin.create` audit row says which.
+- **Revoked stays revoked.** A later login reissues the identity's unrevoked
+  auto pin for the key. It never reinstates a revoked pin, whoever revoked it:
+  it creates a new pin with a new id, and the revoked one stays as history.
+  `POST /v1/pins` follows the same rule. A key with an unrevoked admin pin, a
+  live pin for another identity, or a break-glass registration gets no auto
+  pin.
 
 The proto fields are additive. `origin` is a new required response property,
 also additive, so no `BREAKING-CHANGES.md` row.

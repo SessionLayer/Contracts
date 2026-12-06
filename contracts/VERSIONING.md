@@ -571,10 +571,15 @@ the connection. `AuthorizeRequest.pin_public_key_fingerprint` (field 11) and
 - **Possession.** The fingerprint is that of a key whose signature the
   Gateway verified in this connection; a merely offered key never qualifies.
 - **Who decides what.** On ALLOW the CP consumes the token, which is bound to
-  the calling Gateway, the identity and the source address, and creates or
-  reissues the pin. The CP, not the request, sets every term of the pin: the
-  source as a /32 (/64 for IPv6), an expiry no later than the grant, and the
-  decision's allowed logins as principals.
+  the calling Gateway, the identity and the source address. It reissues the
+  identity's unrevoked auto pin for the key, or creates a new pin if there is
+  none. The CP, not the request, sets every term of the pin: the source as a
+  /32 (/64 for IPv6), an expiry no later than the grant, and the decision's
+  allowed logins as principals.
+- **Revoked stays revoked.** No login reinstates a revoked pin. It stays
+  revoked, as history, and the next qualifying login creates a new pin with a
+  new id. An unrevoked admin pin for the same key and identity is left as it is,
+  and no auto pin is created.
 - **Who can mint one.** The token is what limits pinning to OTP and
   device-flow logins. A pin, certificate or break-glass login has none.
 - **What admins see.** `PinResource.origin` tells an admin pin from an auto
