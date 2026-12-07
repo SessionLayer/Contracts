@@ -5,7 +5,14 @@ version here is a **bundle tag** for this repo, independent of (but mapped
 against) the three sub-contracts' own versions - see `README.md` "Tag scheme"
 and `contracts/VERSIONING.md` for what each number means and how it moves.
 
-## Unreleased - the REST contract becomes OpenAPI 1.0.0, the recording container is specified, and every peer negotiates
+## v2.0.0-rc.1 - the REST contract becomes OpenAPI 1.0.0, the recording container is specified, and every peer negotiates
+
+The first release candidate of the 2.0.0 bundle that ships with the 1.0
+components, and the contract freeze (EC-6). From this tag on the OpenAPI
+breaking-change gate measures every change against it, and `buf breaking` does
+too once `contracts/lint.sh` moves its baseline here. A break after the freeze
+needs a new release candidate. The `v2.0.0-alpha.N` tags before it were working
+pins for the component repositories; none of them is a release.
 
 `v2.0.0-alpha.14` was cut from an unmerged branch by mistake; do not vendor it.
 `v2.0.0-alpha.15` supersedes it.
