@@ -184,8 +184,11 @@ message AuthorizeRequest {
   // lifetime. On DENY no pin is created. A missing, invalid or mismatched token,
   // or a malformed fingerprint, creates no pin and never changes the decision.
   // Neither does a key that has an unrevoked admin pin for this identity (the
-  // admin pin is left as it is), a live pin for another identity, or a
-  // registration as a break-glass credential.
+  // admin pin is left as it is), a registration as a break-glass credential,
+  // or any pin for another identity, live, expired or revoked: a key that was
+  // ever another identity's is never auto-pinned to this one (an admin can
+  // still pin it). A client that signs with a key it does not own, through a
+  // forwarded agent for instance, cannot make it its own.
   // Pins are revoked like any other pin, by an admin individually or for a
   // whole identity, and a Lock denies a pinned key like any other credential.
   // A revoked pin is never reinstated: it stays revoked, as history, and a
