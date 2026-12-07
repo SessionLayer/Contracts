@@ -454,8 +454,10 @@ token from the resolution that authenticated the connection.
   auto pin for the key. It never reinstates a revoked pin, whoever revoked it:
   it creates a new pin with a new id, and the revoked one stays as history.
   `POST /v1/pins` follows the same rule. A key with an unrevoked admin pin, a
-  live pin for another identity, or a break-glass registration gets no auto
-  pin.
+  break-glass registration, or any pin for another identity, live, expired or
+  revoked, gets no auto pin. That last rule stops a host holding a victim's
+  forwarded agent from pinning the victim's key to its own identity; an admin
+  can still pin such a key.
 
 The proto fields are additive. `origin` is a new required response property,
 also additive, so no `BREAKING-CHANGES.md` row.

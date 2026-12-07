@@ -580,6 +580,10 @@ the connection. `AuthorizeRequest.pin_public_key_fingerprint` (field 11) and
   revoked, as history, and the next qualifying login creates a new pin with a
   new id. An unrevoked admin pin for the same key and identity is left as it is,
   and no auto pin is created.
+- **One key, one identity.** A key that was ever pinned to another identity,
+  live, expired or revoked, is never auto-pinned. A client that can sign with
+  someone else's key, through a forwarded agent for instance, cannot make it
+  its own by completing its own OTP. An admin can still pin such a key.
 - **Who can mint one.** The token is what limits pinning to OTP and
   device-flow logins. A pin, certificate or break-glass login has none.
 - **What admins see.** `PinResource.origin` tells an admin pin from an auto
