@@ -32,6 +32,15 @@ A row accepts a change when the rule id is equal, the operation matches, and
 singleline` prints each message. Keep `<text>` as specific as the change, and
 name the work item in `<reason>`. Lines starting with `#` are comments.
 
+## Against v2.0.0-alpha.19
+
+```allow
+# W-42: CaBackend gains `external`, a trust-only user CA. Every response that
+# carries a CA's backend, and the operator settings' defaultCaBackend, can now
+# hold the new value; a client switching over the enum needs a case for it.
+response-property-enum-value-added | * | added the new `external` enum value to the | W-42: an external CA that only the user-certificate login trusts, never signs through
+```
+
 ## Against v2.0.0-alpha.13
 
 ```allow
