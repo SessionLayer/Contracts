@@ -462,6 +462,40 @@ token from the resolution that authenticated the connection.
 The proto fields are additive. `origin` is a new required response property,
 also additive, so no `BREAKING-CHANGES.md` row.
 
+**A ProxyJump host certificate needs a hop decision (W-95).** The Gateway
+used to ask for a host certificate for whatever names it sent, authorized only
+by its mTLS identity, so a Gateway could be made to hold a certificate the
+client accepts for any host. The client checks that certificate before it
+sends the login it wants, so a normal `Authorize` cannot come first.
+- **The hop decision.** `AuthorizeRequest` gains `purpose` (field 13, enum
+  `AuthorizePurpose`). With `AUTHORIZE_PURPOSE_PROXY_JUMP_HOP` and no login,
+  the Control Plane decides whether the identity may reach the node at all:
+  the node must be registered and active, no Lock may match, and the identity
+  must have at least one login it may use there, inside
+  `credential_principals` when that is set. A hop decision writes an
+  `authz.decision` row with `purpose: proxy_jump_hop` and nothing else: no
+  session row, no concurrency lease, no tokens and no node connection. Its
+  record is a single-use hop authorization bound to the Gateway, the node
+  and an expiry a few seconds out.
+- **Purpose is signed.** `DecisionContext` gains `purpose` (field 19) and
+  `hop_decision_id` (field 20). A session decision carries
+  `AUTHORIZE_PURPOSE_SESSION`; a hop decision carries `PROXY_JUMP_HOP` and its
+  id, with every session field empty. A Gateway accepts each kind only with
+  its own purpose, and `UNSPECIFIED` only as a session decision.
+  `decision-context.json` gains the `proxy_jump_hop` vector, and
+  `jit_all_fields` now sets `purpose`.
+- **Signing consumes it.** `SignGatewayHostCertificateRequest` gains
+  `hop_decision_id` (field 3) and `node_id` (field 4), both required. The
+  Control Plane signs once per hop decision, for the Gateway that obtained it,
+  inside its window. The certificate names the node's registered name, plus
+  `<name>.<suffix>` for each of the Control Plane's
+  `sessionlayer.proxy-jump.host-cert-dns-suffixes` (none by default).
+  `host_principals` (field 2) is deprecated and must be empty.
+
+1.0 is a fresh install, so a request without `hop_decision_id`, or with
+`host_principals`, is refused rather than served the old way. Every proto
+change is additive and `buf breaking`-clean.
+
 **`gateway-relay-v1` is EXPERIMENTAL.** Both ends are the Gateway, and it is
 outside the compatibility promise; it may change in any minor release.
 
@@ -498,7 +532,10 @@ also call `tls::ring_provider()` wherever it called
   `contracts/lint.sh` before `mvnw verify`; register and resolve
   `sk-ssh-ed25519` break-glass keys; mint a break-glass token only when
   `sk_flags` asserts user presence and user verification, and audit and alert
-  on a registered key presented without them.
+  on a registered key presented without them; answer a ProxyJump hop decision
+  and sign a host certificate only against one, single-use, for the node's
+  registered name and the configured DNS aliases; set `DecisionContext.purpose`
+  on every decision, and match the `proxy_jump_hop` vector.
 - **Gateway:** advertise `[1.1, 1.1]`; negotiate before using every new
   channel; end a session at its deadline under every mode; bound the two
   audit lists; send the parsed target in `BeginDeviceFlow`; vendor and run
@@ -506,7 +543,11 @@ also call `tls::ring_provider()` wherever it called
   `sk-ssh-ed25519` break-glass key, and refuse a break-glass signature that
   does not assert both user presence and user verification; send `sk_flags` in
   `ResolveBreakglassKeyRequest`, and still resolve a break-glass key whose flags
-  are refused (so the Control Plane can audit it) while refusing that login.
+  are refused (so the Control Plane can audit it) while refusing that login;
+  ask for a hop decision before every ProxyJump host certificate and send its
+  `hop_decision_id` and `node_id`, never `host_principals`; accept a hop
+  context only with purpose `PROXY_JUMP_HOP` and a session context only with
+  `SESSION` or `UNSPECIFIED`; run the `proxy_jump_hop` vector.
 - **Agent:** advertise gRPC `[1.1, 1.1]`; vendor `handshake.proto` and call
   `Negotiate` before enroll and renew; exit 3 on `GENERATION_MISMATCH`; bound
   inbound frames by the negotiated `max_frame_bytes` before buffering them;
