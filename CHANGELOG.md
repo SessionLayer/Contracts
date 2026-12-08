@@ -253,6 +253,20 @@ is the warning it can give: before promoting an incoming CA, compare its
 `trustedSince` with how long the fleet takes to pick up a new trusted key. The
 `ca.promote` audit detail records the same dwell as `incomingTrustedForSeconds`.
 
+**A user CA can be an external CA the Control Plane only trusts (W-42).**
+`CaBackend` gains `external`: the user CA's key belongs to a CA the Control
+Plane never signs through, such as step-ca, or a Vault or OpenBao SSH engine
+it holds no credentials for. `keyReference` is that CA's ECDSA public key as an
+OpenSSH line, and the Control Plane trusts the certificates it signed for
+user-certificate login. Each certificate's key id is mapped to an identity
+through the Control Plane's `sessionlayer.ca.external.user-cert.key-id-pattern`,
+and a user CA cannot move onto `external` until it is set. Only the `user` kind
+can use it; `external` for the `session` or `host` CA is a `422`, and it is
+never the default backend. A key that is or was another kind's is refused, as
+for every backend. Adding the value to responses is accepted in
+`BREAKING-CHANGES.md`; a client that switches over `CaBackend` needs a case for
+it.
+
 **The recording container is specified.** `contracts/recording/slrec-v2.md`
 specifies SLREC2, the container in which the Gateway seals a session recording to
 the customer-held key before the recording goes to WORM storage. The bundle has
