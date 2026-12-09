@@ -225,8 +225,9 @@ any node trusted it. It now stops at `incoming`. Two new operations finish the
 job: `POST /v1/cas/{caId}/promote` makes the incoming CA active, and
 `POST /v1/cas/{caId}/drain` retires the outgoing one. A drain waits until
 certificates the outgoing key signed have expired - 5 minutes for the session
-CA, the host-certificate lifetime for the host CA - unless `force` is set, which
-is for a key believed compromised. `GET /v1/cas/{caKind}/public-key` adds
+CA, the host-certificate lifetime for the host CA, each plus
+`sessionlayer.ca.sign-timeout` for a signature still in flight - unless `force`
+is set, which is for a key believed compromised. `GET /v1/cas/{caKind}/public-key` adds
 `trusted`: every key the kind trusts, `incoming` and `outgoing` included, which
 is what a node's `TrustedUserCAKeys` or a client's `@cert-authority` entries must
 hold through a rotation. The audit catalog adds `ca.promote` and `ca.drain`, and
@@ -266,6 +267,15 @@ never the default backend. A key that is or was another kind's is refused, as
 for every backend. Adding the value to responses is accepted in
 `BREAKING-CHANGES.md`; a client that switches over `CaBackend` needs a case for
 it.
+
+**Two more descriptions say what the Control Plane does.**
+`AuditChainVerification.complete` is also false when a page stopped early at
+its time budget, a share of the request deadline; such a page still walks at
+least two rows, so the next page gets further. `GET /v1/healthz` is liveness
+only: always `200` with `status: pass` while the Control Plane serves, with
+readiness at `/actuator/health/readiness`. Its `503` response, which it never
+answered, is removed. `oasdiff` reports that removal at INFO, not as a break,
+so there is no `BREAKING-CHANGES.md` row. Otherwise wording only.
 
 **The recording container is specified.** `contracts/recording/slrec-v2.md`
 specifies SLREC2, the container in which the Gateway seals a session recording to
@@ -337,6 +347,12 @@ The specification also covers:
 The byte format is frozen once a release writes it. The authenticity rules form a
 separate profile that can gain verdicts without a new magic. An example is anchoring
 an incomplete prefix by a header digest that the Control Plane records up front.
+
+Section 10.6 adds an optional forensic flag, such as the decrypt tools'
+`--forensic`, and its exit status `9`: an INCOMPLETE object whose verified
+prefix the tool wrote, up to the last complete record, labelled INCOMPLETE.
+It is never `0`. This is an additive change to the anchor profile; without
+the flag every exit status is unchanged.
 
 **The recording container has its conformance vectors.**
 `contracts/recording/vectors/` holds the Section 16 vector set: the manifest
@@ -495,7 +511,9 @@ sends the login it wants, so a normal `Authorize` cannot come first.
   `hop_decision_id` (field 20). A session decision carries
   `AUTHORIZE_PURPOSE_SESSION`; a hop decision carries `PROXY_JUMP_HOP` and its
   id, with every session field empty. A Gateway accepts each kind only with
-  its own purpose, and `UNSPECIFIED` only as a session decision.
+  its own purpose, and `UNSPECIFIED` only as a session decision. The Agent
+  verifies no decision context; the `DecisionContext` comment says that if it
+  ever does, it must refuse a hop decision as well.
   `decision-context.json` gains the `proxy_jump_hop` vector, and
   `jit_all_fields` now sets `purpose`.
 - **Signing consumes it.** `SignGatewayHostCertificateRequest` gains
