@@ -5,6 +5,18 @@ version here is a **bundle tag** for this repo, independent of (but mapped
 against) the three sub-contracts' own versions - see `README.md` "Tag scheme"
 and `contracts/VERSIONING.md` for what each number means and how it moves.
 
+## v2.0.0-rc.3 - the contract of rc.2, for the 1.0.0-rc.3 components
+
+The third release candidate of the 2.0.0 bundle, and the bundle the 1.0.0-rc.3
+components vendor. It carries no contract change: `contracts/` is identical to
+`v2.0.0-rc.2` except for `contracts/lint.sh`. The Control Plane change rc.3
+ships, refusing to start on a database that a newer release migrated, adds no
+operation, response, message or field. No consumer has to change to take it.
+
+`contracts/lint.sh` now runs `buf breaking` against `v2.0.0-rc.2` instead of
+`v2.0.0-rc.1`. The baseline stays the latest release candidate until GA, then
+moves to `v2.0.0`.
+
 ## v2.0.0-rc.2 - back-channel logout lists the `404` it answers without OIDC
 
 The second release candidate of the 2.0.0 bundle, and the bundle the 1.0.0-rc.2
