@@ -5,6 +5,28 @@ version here is a **bundle tag** for this repo, independent of (but mapped
 against) the three sub-contracts' own versions - see `README.md` "Tag scheme"
 and `contracts/VERSIONING.md` for what each number means and how it moves.
 
+## v2.0.0-rc.2 - back-channel logout lists the `404` it answers without OIDC
+
+The second release candidate of the 2.0.0 bundle, and the bundle the 1.0.0-rc.2
+components vendor. It carries no contract change against `v2.0.0-rc.1` beyond
+one additive response entry: no operation, schema, parameter, proto, wire
+message or recording format changes, and every `.proto`, wire and SLREC2 file is
+identical to `v2.0.0-rc.1`. No consumer has to change to take it.
+
+**Back-channel logout lists its `404`.** `POST /v1/auth/backchannel-logout`
+now lists `404`, a problem document, which the Control Plane answers whatever is
+posted when OIDC sign-in is not configured, because there is no identity
+provider to send a logout and no issuer to validate one against. The
+`oidc-sign-in` tag already said that every route under it answers `404` then,
+and the other three operations listed it. This one did not, because the Control
+Plane 1.0.0-rc.1 still served the route without OIDC and answered `500`; from
+1.0.0-rc.2 it answers the `404`. Additive, so no `BREAKING-CHANGES.md` row:
+`scripts/openapi-breaking.py` reports no breaking change against `v2.0.0-rc.1`.
+
+`contracts/lint.sh` now runs `buf breaking` against `v2.0.0-rc.1`, the contract
+freeze, instead of `v0.3.1`. The baseline stays the latest release candidate
+until GA, then moves to `v2.0.0`.
+
 ## v2.0.0-rc.1 - the REST contract becomes OpenAPI 1.0.0, the recording container is specified, and every peer negotiates
 
 The first release candidate of the 2.0.0 bundle that ships with the 1.0
