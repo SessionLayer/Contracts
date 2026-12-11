@@ -5,6 +5,54 @@ version here is a **bundle tag** for this repo, independent of (but mapped
 against) the three sub-contracts' own versions - see `README.md` "Tag scheme"
 and `contracts/VERSIONING.md` for what each number means and how it moves.
 
+## v2.0.0 - the contracts SessionLayer 1.0.0 ships with
+
+The bundle the SessionLayer 1.0.0 components vendor: the Control Plane,
+Gateway, Agent and Dashboard `1.0.0` all pin it in their `contracts.lock`. It
+carries:
+
+| Contract | Version | Where |
+|---|---|---|
+| REST API of the Control Plane | OpenAPI `info.version` `1.0.0`, URI major `/v1` | `contracts/openapi/openapi.yaml`; problem types in `openapi/problems.md` |
+| Control Plane gRPC (Gateway; Agent enroll and renew) | protocol `1.1`, every peer advertising `[1.1, 1.1]`; `1.0` is retired | `contracts/proto/` |
+| Agent↔Gateway wire protocol | `1.0` | `contracts/wire/agent-gateway-v1.md` |
+| Recording container | SLREC2, with its conformance vectors | `contracts/recording/` |
+| Audit actions | the closed list of `action` values | `contracts/audit/actions.md` |
+| Gateway↔Gateway relay | EXPERIMENTAL, outside the compatibility promise | `contracts/wire/gateway-relay-v1.md` |
+
+**No change against `v2.0.0-rc.3`.** Every OpenAPI, proto, wire, recording,
+audit and conformance file is identical to the last release candidate.
+`contracts/lint.sh` runs `buf breaking` against `v2.0.0-rc.3`; it moves to
+`v2.0.0` once this tag exists, and stays on the latest release from then on.
+
+**What changed since `v0.3.1`,** the last bundle before 1.0. The full list is in
+the three release-candidate sections below:
+
+- `v2.0.0-rc.1` is the contract freeze. The REST contract becomes OpenAPI
+  `1.0.0`, and it is a breaking change for REST clients of `v0.3.1`, which is
+  why the bundle is a MAJOR: REST mTLS and the REST device-flow endpoints are
+  gone, the token endpoint follows RFC 6749 and serves RFC 8414 metadata, every
+  error is an RFC 9457 problem document, service-account credentials expire by
+  default, a `private_key_jwt` credential is a public key, and values and
+  fields that nothing could produce or read are removed. The recording
+  container SLREC2 is specified with conformance vectors, every peer
+  negotiates its protocol version, gRPC `1.1` is the baseline, and every proto
+  change is additive.
+- `v2.0.0-rc.2` adds one response entry: back-channel logout lists the `404`
+  it answers when OIDC sign-in is not configured.
+- `v2.0.0-rc.3` carries no contract change.
+
+**From this tag on,** the contracts change as `contracts/VERSIONING.md` says:
+an addition is a MINOR bundle release, a breaking change needs the next MAJOR,
+and anything removed or renamed is deprecated first and keeps working until
+then. The OpenAPI breaking-change gate and `buf breaking` measure every change
+against the latest release. Which component versions belong together, and for
+how long each is supported, is in
+[Compatibility and support](https://github.com/SessionLayer/Documentation/blob/main/docs/operations/compatibility.md).
+
+`v2.0.0-alpha.14` was cut from an unmerged branch by mistake; do not vendor it.
+None of the `v2.0.0-alpha.N` tags is a release.
+
 ## v2.0.0-rc.3 - the contract of rc.2, for the 1.0.0-rc.3 components
 
 The third release candidate of the 2.0.0 bundle, and the bundle the 1.0.0-rc.3
