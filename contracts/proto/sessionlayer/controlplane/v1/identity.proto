@@ -103,8 +103,8 @@ message IssueGatewayServerCertificateRequest {
 }
 
 // There is no generation counter: this serverAuth leaf is a TLS server credential
-// derived from an identity, not an identity. Revocation is by locking the gateway_identity -
-// the CP then refuses to reissue, and the leaf expires.
+// derived from an identity, not an identity. Revocation is by locking the
+// gateway_identity - the CP then refuses to reissue, and the leaf expires.
 message IssueGatewayServerCertificateResponse {
   // The issued serverAuth X.509 leaf (DER). Its SANs are chosen by the CP from
   // the gateway_identity row: dNSName = the gateway's enrolled name, plus the

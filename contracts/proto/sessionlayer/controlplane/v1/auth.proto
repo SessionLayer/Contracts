@@ -242,7 +242,8 @@ message BreakglassResolution {
 message ResolveBreakglassKeyRequest {
   // The OpenSSH `sk-ecdsa-sha2-nistp256@openssh.com` or `sk-ssh-ed25519@openssh.com`
   // PUBLIC key the client offered, as the raw OpenSSH wire blob (the base64 body of
-  // the authorized-keys entry).
+  // the authorized-keys entry). PUBLIC material - the CP matches it to a registered
+  // break-glass credential.
   bytes sk_public_key_blob = 1;
 
   string source_ip = 2;

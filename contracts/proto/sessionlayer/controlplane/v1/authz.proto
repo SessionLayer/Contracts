@@ -45,8 +45,9 @@ service Authorization {
   // ExtendSessionLease re-stamps a live session's concurrency-lease expiry. A
   // RunToTtl session that outlives grant_expiry must STILL occupy its slot, so the
   // Gateway extends the lease ahead of expiry; otherwise the leak-reaper (which
-  // frees leases past expiry + grace) would free a slot in use. The extension window is SERVER-authoritative (the request carries
-  // no duration - a client can never push a lease arbitrarily far out).
+  // frees leases past expiry + grace) would free a slot in use. The extension
+  // window is SERVER-authoritative (the request carries no duration - a client can
+  // never push a lease arbitrarily far out).
   // Caller-bound exactly like NotifySessionEnd; extending an ended or
   // already-released lease is refused.
   rpc ExtendSessionLease(ExtendSessionLeaseRequest) returns (ExtendSessionLeaseResponse);

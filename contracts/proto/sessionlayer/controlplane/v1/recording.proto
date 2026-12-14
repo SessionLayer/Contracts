@@ -173,9 +173,9 @@ message FinalizeRecordingRequest {
   // unversioned GET (pre-fix behaviour) until both peers are upgraded.
   string object_version_id = 7;
 
-  // Per-tunnel (port-forward/X11) audit. METADATA ONLY: forwarded bytes are arbitrary/binary with no universal
-  // decode (unlike SFTP's known wire format), so unlike `sftp_audit` there is no
-  // content digest here - just the open/close facts.
+  // Per-tunnel (port-forward/X11) audit. METADATA ONLY: forwarded bytes are
+  // arbitrary/binary with no universal decode (unlike SFTP's known wire format), so
+  // unlike `sftp_audit` there is no content digest here - just the open/close facts.
   repeated TunnelAudit tunnel_audit = 8;
 
   // How many file-transfer audit entries the Gateway captured but left out of

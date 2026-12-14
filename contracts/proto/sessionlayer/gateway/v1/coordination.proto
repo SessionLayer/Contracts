@@ -76,7 +76,7 @@ message RelayOpen {
   string token = 1;
 }
 
-// RELAY_ACCEPT (0x25, ingress -> owner): the token verified.
+// RELAY_ACCEPT (0x25, ingress -> owner): the token verified; raw STREAM_DATA may flow.
 message RelayAccept {}
 
 // RELAY_REJECT (0x26, ingress -> owner): a binding failed; the connection closes
