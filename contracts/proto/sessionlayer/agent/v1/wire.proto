@@ -8,11 +8,9 @@ option java_multiple_files = true;
 option java_package = "io.sessionlayer.agent.wire.v1";
 option java_outer_classname = "WireProto";
 
-// The Agent<->Gateway wire protocol payloads. The Control Plane is NOT a party
-// to this protocol: these messages are exchanged directly between the
-// SessionLayer Agent and the SessionLayer Gateway. They live here because
-// contracts/ is the canonical cross-repo contract home; the CP generates
-// (unused) Java for them.
+// The Agent<->Gateway wire protocol payloads. The Control Plane is NOT a party to
+// this protocol; the messages live here because contracts/ is the canonical
+// cross-repo contract home, and the CP generates (unused) Java for them.
 //
 // The normative protocol - framing, connection roles, negotiation, the dial-back
 // state machine and its security invariants - is contracts/wire/agent-gateway-v1.md.
@@ -42,8 +40,8 @@ message GatewayHelloAck {
   // the frame VER byte.
   sessionlayer.controlplane.v1.ProtocolVersion selected = 2;
 
-  // The interval at which the Gateway will send PING and expects PONG. The
-  // Agent treats 2 missed intervals as a dead channel and reconnects.
+  // The Gateway sends PING at this interval and expects PONG. The Agent treats 2
+  // missed intervals as a dead channel and reconnects.
   uint32 heartbeat_interval_secs = 3;
 
   // The maximum frame payload the Gateway will accept or emit (DoS bound). Both
@@ -114,9 +112,8 @@ message DialBackRequest {
   int64 not_after_epoch_seconds = 8;
 }
 
-// DialBackErrorCode explains a refused or failed dial-back. It is reported to
-// the Gateway for the operator log; the SSH user always sees the single generic
-// post-authorization outcome "target node is offline / unreachable".
+// Reported to the Gateway for the operator log; the SSH user always sees the single
+// generic outcome "target node is offline / unreachable".
 enum DialBackErrorCode {
   DIAL_BACK_ERROR_CODE_UNSPECIFIED = 0;
 
@@ -171,10 +168,9 @@ message StreamClose {
   StreamCloseReason reason = 1;
 }
 
-// WireErrorCode is the closed set of typed protocol errors. Codes are
-// deliberately coarse: an error sent to an Agent must not disclose whether a
-// node, session, or identity exists - the same non-disclosure rule that governs
-// user-facing denials applies to this surface too.
+// Codes are deliberately coarse: an error sent to an Agent must not disclose
+// whether a node, session, or identity exists (the user-facing non-disclosure
+// rule).
 enum WireErrorCode {
   WIRE_ERROR_CODE_UNSPECIFIED = 0;
 
@@ -205,9 +201,9 @@ message WireError {
 // The token is issued by a Gateway and verified by the SAME Gateway on the
 // dial-back connection. It is a capability for exactly one dial-back.
 message DialBackTokenPayload {
-  // A random 128-bit id, hex-encoded. The single-use key: the Gateway holds it
-  // in a pending map from issue until presentation, and removal IS consumption.
-  // No token material is ever stored or logged - only this id and its binding.
+  // A random 128-bit id, hex-encoded. The single-use key: the Gateway holds it in
+  // a pending map from issue until presentation, and removal IS consumption. Only
+  // this id and its binding are stored or logged.
   string jti = 1;
 
   // The five bindings the wire contract requires, plus the agent binding. Every

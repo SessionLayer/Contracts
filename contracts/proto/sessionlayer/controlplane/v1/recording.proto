@@ -56,8 +56,8 @@ enum RecordingStatus {
   RECORDING_STATUS_UNSPECIFIED = 0;
   RECORDING_STATUS_FINALIZED = 1;
   RECORDING_STATUS_TRUNCATED = 2;
-  // Capture or upload failed; there is no usable object (the session's failure is
-  // recorded loudly in the audit stream - never silently dropped).
+  // Capture or upload failed; there is no usable object. The failure is recorded
+  // in the audit stream, never silently dropped.
   RECORDING_STATUS_FAILED = 3;
 }
 
@@ -96,8 +96,7 @@ message BeginRecordingResponse {
 }
 
 message RequestUploadRequest {
-  // The recording id returned by BeginRecording (ownership-checked against the
-  // mTLS caller).
+  // The id from BeginRecording, ownership-checked against the mTLS caller.
   string recording_id = 1;
 }
 
@@ -105,14 +104,13 @@ message RequestUploadResponse {
   UploadCredential upload = 1;
 }
 
-// CustomerKey is the operator-configured customer public key material. Public
-// material only - the CP never holds the private half, so a platform operator
-// cannot decrypt the recording (the crown-jewels invariant).
+// Public material only: the CP never holds the private half, so a platform
+// operator cannot decrypt the recording (the crown-jewels invariant).
 message CustomerKey {
   string key_ref = 1;
 
-  // The customer PUBLIC key, DER SubjectPublicKeyInfo (an EC P-256 point for
-  // ECIES; an RSA public key for RSA-OAEP). Public material only.
+  // DER SubjectPublicKeyInfo (an EC P-256 point for ECIES; an RSA public key for
+  // RSA-OAEP).
   bytes public_key = 2;
 
   KeySealAlgorithm algorithm = 3;
@@ -123,10 +121,9 @@ message UploadCredential {
 
   string method = 2;
 
-  // Headers the Gateway MUST send verbatim - they are part of the signature
-  // (e.g. the object-lock mode + retain-until-date that make the object WORM, and
-  // any content headers). Sending a different value breaks the signature, so the
-  // WORM lock cannot be stripped by the uploader (fail closed).
+  // Headers the Gateway MUST send verbatim: they are part of the signature (e.g.
+  // the object-lock mode + retain-until-date that make the object WORM), so the
+  // uploader cannot strip the WORM lock (fail closed).
   map<string, string> required_headers = 3;
 
   int64 expires_at_epoch_seconds = 4;
@@ -153,8 +150,8 @@ message FinalizeRecordingRequest {
 
   RecordingStatus status = 2;
 
-  // The recording's hash-chain head, "sha256:<64-hex>", committing to its
-  // content. Written write-once to recording_ref.hash_chain_head.
+  // The recording's hash-chain head, "sha256:<64-hex>". Written write-once to
+  // recording_ref.hash_chain_head.
   string hash_chain_head = 3;
 
   // Streaming SHA-256 over the CIPHERTEXT object actually uploaded,
@@ -163,9 +160,8 @@ message FinalizeRecordingRequest {
 
   int64 byte_len = 5;
 
-  // Per-operation SFTP/SCP file-transfer audit - path, direction, size, streaming
-  // SHA-256 of the transferred content. METADATA ONLY; file content is never
-  // captured. Correlated into the audit_event stream.
+  // Per-operation SFTP/SCP file-transfer audit. METADATA ONLY; file content is
+  // never captured.
   repeated FileTransferAudit sftp_audit = 6;
 
   // The object-store version id (S3 `x-amz-version-id`) of the ciphertext object
@@ -177,11 +173,9 @@ message FinalizeRecordingRequest {
   // unversioned GET (pre-fix behaviour) until both peers are upgraded.
   string object_version_id = 7;
 
-  // Per-tunnel (port-forward/X11) audit - target/direction/capability + byte
-  // counters, correlated into the audit_event stream.
-  // METADATA ONLY: forwarded bytes are arbitrary/binary with no universal
-  // decode (unlike SFTP's known wire format), so unlike `sftp_audit` there is no
-  // content digest here - just the open/close facts.
+  // Per-tunnel (port-forward/X11) audit. METADATA ONLY: forwarded bytes are
+  // arbitrary/binary with no universal decode (unlike SFTP's known wire format), so
+  // unlike `sftp_audit` there is no content digest here - just the open/close facts.
   repeated TunnelAudit tunnel_audit = 8;
 
   // How many file-transfer audit entries the Gateway captured but left out of
@@ -191,7 +185,6 @@ message FinalizeRecordingRequest {
   // recording's finalize event.
   uint64 sftp_audit_omitted = 9;
 
-  // The same count for tunnel_audit.
   uint64 tunnel_audit_omitted = 10;
 }
 

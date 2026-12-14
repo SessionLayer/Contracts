@@ -6,10 +6,9 @@ option java_multiple_files = true;
 option java_package = "io.sessionlayer.gateway.coordination.v1";
 option java_outer_classname = "CoordinationProto";
 
-// Gateway<->Gateway HA coordination + relay payloads. The Control Plane is NOT
-// a party to this protocol: these messages are exchanged Gateway-to-Gateway.
-// They live here because contracts/ is the canonical cross-repo contract home;
-// the CP generates (unused) Java.
+// Gateway<->Gateway HA coordination + relay payloads. The Control Plane is NOT a
+// party to this protocol; the messages live here because contracts/ is the
+// canonical cross-repo contract home, and the CP generates (unused) Java.
 //
 // The normative protocol - the CoordinationBackend signalling contract, the
 // direct peer-relay handshake, and their security invariants - is
@@ -21,13 +20,11 @@ option java_outer_classname = "CoordinationProto";
 // on-demand Gateway<->Gateway relay connection whose frames are RAW OPAQUE
 // BYTES, exactly as with the Agent splice.
 
-// DialBackSignal is published by an INGRESS Gateway (the one holding the client's
-// SSH connection) onto the CoordinationBackend, addressed to the Gateway that
-// currently OWNS the target node's agent control channel (subject
-// sl.dialback.<owner_gateway_id>). It asks the owner to produce the node byte
-// stream and relay it back to the ingress. It is signalling only: it carries the
-// ingress's relay address so the owner can establish the DIRECT relay connection,
-// plus a single-use relay token the owner presents on that connection.
+// Published by the INGRESS Gateway (the one holding the client's SSH connection)
+// to the Gateway that OWNS the target node's agent control channel (subject
+// sl.dialback.<owner_gateway_id>), asking it to produce the node byte stream and
+// relay it back. Signalling only: the ingress's relay address plus a single-use
+// relay token the owner presents on the DIRECT relay connection.
 message DialBackSignal {
   string node_id = 1;
   string node_name = 2;

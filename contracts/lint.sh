@@ -16,8 +16,7 @@ grn "    buf lint: OK"
 # this repository, not `main`. Against `main`, a push to `main` compared main
 # with itself, and nothing measured a change against what was released. It is
 # v2.0.0, the bundle the 1.0 components ship with, and it moves to each new
-# final release. From the contract freeze (EC-6) until GA it was the latest
-# release candidate. It is fetched from GitHub, so consumers that run this
+# final release. It is fetched from GitHub, so consumers that run this
 # script on their vendored copy check against the same tag.
 BREAKING_BASELINE="v2.0.0"
 CONTRACTS_GIT="https://github.com/SessionLayer/Contracts.git"

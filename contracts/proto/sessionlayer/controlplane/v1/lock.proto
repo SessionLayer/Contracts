@@ -75,8 +75,7 @@ enum LockMode {
   // Blocks new issuance AND tears down matching live sessions.
   LOCK_MODE_STRICT = 1;
 
-  // Blocks new issuance but does NOT forcibly tear down an already-established
-  // session (a softer deny used where an abrupt teardown is undesirable).
+  // Blocks new issuance but does NOT tear down an established session.
   LOCK_MODE_BEST_EFFORT = 2;
 }
 

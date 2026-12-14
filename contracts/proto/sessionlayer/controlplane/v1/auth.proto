@@ -19,9 +19,8 @@ option java_outer_classname = "AuthProto";
 // principals; the Gateway MUST use only what the CP returns and MUST NOT trust
 // any client-claimed principal.
 //
-// TIER. Every RPC here is on the identity/session (mTLS-required) tier of the
-// control plane: the AuthInterceptor requires the caller's Gateway mTLS client
-// certificate. Only an authenticated Gateway may resolve credentials.
+// TIER. Every RPC here is on the identity/session (mTLS-required) tier: only an
+// authenticated Gateway may resolve credentials.
 //
 // NON-DISCLOSURE. Resolution failure is generic: the Resolve* RPCs return
 // `resolved = false` with no identity for ANY reason (unknown / expired /
@@ -30,10 +29,9 @@ option java_outer_classname = "AuthProto";
 // decision log. Source IP is a DENY-ONLY reducer everywhere - it can suppress a
 // resolution, never grant one.
 service OuterLegAuth {
-  // ResolveUserCert validates a presented OpenSSH user certificate against the
-  // user-facing CA (the Vault-user-cert path) and resolves the identity +
-  // cert-scoped principals. A cert that does not chain to a trusted user CA, is
-  // outside its validity window, or is otherwise unusable resolves to
+  // ResolveUserCert validates an OpenSSH user certificate against the user-facing
+  // CA and resolves the identity + cert-scoped principals. An unusable cert (not
+  // chained to a trusted user CA, outside its validity window) resolves to
   // `resolved = false` (generic).
   rpc ResolveUserCert(ResolveUserCertRequest) returns (ResolveUserCertResponse);
 
@@ -205,8 +203,7 @@ message PollDeviceFlowRequest {
 message PollDeviceFlowResponse {
   DeviceFlowStatus status = 1;
 
-  // The resolved identity + principal/group context. Populated (resolved = true)
-  // only when status = APPROVED; otherwise resolved = false.
+  // Resolved (resolved = true) only when status = APPROVED.
   ResolvedIdentity identity = 2;
 
   // Set only when status = APPROVED: a single-use pin token, exactly as
@@ -245,8 +242,8 @@ message BreakglassResolution {
 message ResolveBreakglassKeyRequest {
   // The OpenSSH `sk-ecdsa-sha2-nistp256@openssh.com` or `sk-ssh-ed25519@openssh.com`
   // PUBLIC key the client offered, as the raw OpenSSH wire blob (the base64 body of
-  // the authorized-keys entry).
-  // PUBLIC material - the CP matches it to a registered break-glass credential.
+  // the authorized-keys entry). PUBLIC material - the CP matches it to a registered
+  // break-glass credential.
   bytes sk_public_key_blob = 1;
 
   string source_ip = 2;

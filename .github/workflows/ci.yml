@@ -10,9 +10,8 @@ on:
   push:
     branches: [main]
   pull_request:
-  # Nightly on the default branch, so main is re-checked without a commit: a
-  # pinned tool, image or crate the checks fetch that stops resolving fails here
-  # the day it happens rather than on the next contract change.
+  # Nightly, so a pinned tool, image or crate that stops resolving fails the day it
+  # happens rather than on the next contract change.
   schedule:
     - cron: "41 3 * * *"
   workflow_dispatch:
@@ -60,11 +59,10 @@ jobs:
       - name: OpenAPI breaking-change gate
         run: python3 scripts/openapi-breaking.py
 
-      # framegen's inputs are the protos in this repository and its output is the
-      # golden both Rust repos check their codecs against. A proto change that
-      # lands without a regeneration therefore leaves both of their conformance
-      # suites green against bytes that no longer describe the contract, and this
-      # is the only place that sees the generator and its inputs together.
+      # framegen's output is the golden both Rust repos check their codecs against.
+      # A proto change without a regeneration leaves their conformance suites green
+      # against stale bytes, and this is the only place that sees the generator and
+      # its inputs together.
       - name: Install protoc
         run: |
           sudo apt-get update
@@ -97,9 +95,9 @@ jobs:
             exit 1
           fi
 
-  # A failed nightly run on main opens one tracking issue labelled
-  # nightly-failure, or comments on the one already open, so a red night is seen
-  # the next morning. 1.0 needs seven green nights in a row before rc.1 (EC-7).
+  # A failed nightly run on main opens (or comments on) the one nightly-failure
+  # tracking issue, so a red night is seen. 1.0 needs seven green nights in a row
+  # before rc.1 (EC-7).
   nightly-failure:
     needs: [gate]
     if: failure() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
