@@ -26,8 +26,7 @@ message SignSessionCertificateRequest {
   string session_token = 1;
 
   // The Gateway-generated inner-leg PUBLIC key, OpenSSH wire-encoded (an
-  // `ecdsa-sha2-nistp256` public-key blob). The Gateway generates the keypair
-  // locally and sends only this public half; the private key never leaves it.
+  // `ecdsa-sha2-nistp256` public-key blob).
   bytes subject_public_key = 2;
 
   // Optional, NON-authoritative context for diagnostics and correlation. The
@@ -85,8 +84,7 @@ service HostCertSigning {
 
 message SignGatewayHostCertificateRequest {
   // The Gateway-generated OUTER host PUBLIC key, OpenSSH wire-encoded (an
-  // `ecdsa-sha2-nistp256` public-key blob, matching the P-256 host CA). The
-  // private key never leaves the Gateway.
+  // `ecdsa-sha2-nistp256` public-key blob, matching the P-256 host CA).
   bytes host_public_key = 1;
 
   // Deprecated, and must be empty: the CP chooses the principals (see
@@ -128,8 +126,7 @@ message SignSessionCertificateResponse {
   string key_id = 3;
 
   // Certificate validity as Unix epoch seconds (UTC). valid_after is backdated
-  // for skew; the Gateway expires the grant conservatively, treating it as over
-  // early rather than late.
+  // for skew.
   int64 valid_after_epoch_seconds = 4;
   int64 valid_before_epoch_seconds = 5;
 }

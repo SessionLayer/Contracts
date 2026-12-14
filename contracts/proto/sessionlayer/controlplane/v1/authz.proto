@@ -42,12 +42,10 @@ service Authorization {
   // the session - one Gateway can never free another's slot.
   rpc NotifySessionEnd(NotifySessionEndRequest) returns (NotifySessionEndResponse);
 
-  // ExtendSessionLease re-stamps a live session's concurrency-lease expiry so
-  // the slot accounting stays exact. A RunToTtl session that outlives
-  // grant_expiry must STILL occupy its slot; the Gateway extends the lease
-  // ahead of expiry while such a session runs, so the leak-reaper (which only
-  // touches leases past expiry + grace) never frees a slot that is genuinely
-  // in use. The extension window is SERVER-authoritative (the request carries
+  // ExtendSessionLease re-stamps a live session's concurrency-lease expiry. A
+  // RunToTtl session that outlives grant_expiry must STILL occupy its slot, so the
+  // Gateway extends the lease ahead of expiry; otherwise the leak-reaper (which
+  // frees leases past expiry + grace) would free a slot in use. The extension window is SERVER-authoritative (the request carries
   // no duration - a client can never push a lease arbitrarily far out).
   // Caller-bound exactly like NotifySessionEnd; extending an ended or
   // already-released lease is refused.
@@ -74,11 +72,10 @@ enum Decision {
   DECISION_DENY = 2;
 }
 
-// AccessModel is which access model produced an ALLOW decision. It is SIGNED into the
-// decision context so the Gateway can, against trusted data: select the per-model
-// mid-session-expiry behaviour and FORCE strict recording for break-glass (belt-and-
-// suspenders with the Gateway's own local break-glass flag). A standing grant and a
-// JIT-elevated grant both flow through the same evaluator; break-glass is the distinct
+// The access model that produced an ALLOW. SIGNED into the decision context so the
+// Gateway selects the per-model mid-session-expiry behaviour and FORCES strict
+// recording for break-glass (belt-and-suspenders with its own local flag) on trusted
+// data. Standing and JIT share one evaluator; break-glass is the distinct
 // always-available override path.
 enum AccessModel {
   ACCESS_MODEL_UNSPECIFIED = 0;
@@ -95,10 +92,9 @@ message AuthorizeRequest {
   // omit one. Kept so the field number is never reused.
   repeated string identity_groups = 2;
 
-  // The fixed target node id (UUID). The CP resolves its labels from inventory;
-  // the decision is bound to THIS node. Optional when node_name (field 9) is set:
-  // name resolution is server-side authoritative (a client-asserted id is never
-  // trusted over the resolved name).
+  // The fixed target node id (UUID); the decision is bound to THIS node. Optional
+  // when node_name (field 9) is set: name resolution is server-side authoritative
+  // (a client-asserted id is never trusted over the resolved name).
   string node_id = 3;
 
   // The Linux login the user is requesting (the SSH username maps to it). The
@@ -274,9 +270,7 @@ message AuthorizeRequest {
 enum AuthorizePurpose {
   // Never set by a current Control Plane; read as AUTHORIZE_PURPOSE_SESSION.
   AUTHORIZE_PURPOSE_UNSPECIFIED = 0;
-  // An ordinary connect: the decision for one session.
   AUTHORIZE_PURPOSE_SESSION = 1;
-  // A ProxyJump hop decision, for one host certificate.
   AUTHORIZE_PURPOSE_PROXY_JUMP_HOP = 2;
 }
 
@@ -362,10 +356,8 @@ message NodeConnection {
   // node. Required and non-empty when connector_kind is OUTBOUND_AGENT; the
   // Gateway fails closed to "node offline" without it.
   //
-  // It is carried explicitly rather than reusing the Gateway's node_id because
-  // node_id is whatever the Gateway's target resolver produced - an identifier
-  // whose relationship to node.name is the resolver's business, not this
-  // contract's.
+  // Carried explicitly because node_id is whatever the Gateway's target resolver
+  // produced; its relationship to node.name is not this contract's business.
   string node_name = 4;
 
   // HA presence/ownership answer for an OUTBOUND_AGENT node. The CP reads

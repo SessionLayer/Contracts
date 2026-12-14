@@ -29,11 +29,11 @@ service GatewayIdentity {
   // renews AHEAD of expiry, never at it.
   rpc RenewGatewayIdentity(RenewGatewayIdentityRequest) returns (RenewGatewayIdentityResponse);
 
-  // The identity certificate from Enroll/Renew is stamped clientAuth - exactly one
-  // EKU per leaf, by design - so it cannot serve TLS: an Agent validating it as a
-  // server certificate would (correctly) reject it. Agents must verify the Gateway
-  // against an anchor they already hold (the internal mTLS CA) rather than trust it
-  // on first use, so the Gateway needs a genuine serverAuth leaf from that same CA.
+  // The identity certificate from Enroll/Renew is clientAuth only (one EKU per
+  // leaf, by design), so an Agent would correctly reject it as a server
+  // certificate. Agents verify the Gateway against the internal mTLS CA they
+  // already hold, never trust-on-first-use, so the Gateway needs a serverAuth
+  // leaf from that same CA.
   //
   // The CP - not the caller - chooses the certificate's SANs, stamping them from the
   // gateway_identity row it already holds. A Gateway therefore cannot obtain a server
@@ -102,9 +102,8 @@ message IssueGatewayServerCertificateRequest {
   ComponentInfo client = 2;
 }
 
-// IssueGatewayServerCertificateResponse returns the serverAuth leaf. There is no
-// generation counter: this certificate is not an identity, it is a TLS server
-// credential derived from one. Revocation is by locking the gateway_identity -
+// There is no generation counter: this serverAuth leaf is a TLS server credential
+// derived from an identity, not an identity. Revocation is by locking the gateway_identity -
 // the CP then refuses to reissue, and the leaf expires.
 message IssueGatewayServerCertificateResponse {
   // The issued serverAuth X.509 leaf (DER). Its SANs are chosen by the CP from
